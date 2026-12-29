@@ -1,0 +1,12 @@
+# Build artifacts
+target/
+
+# Local runtime data / secrets
+/config.toml
+/data/
+
+# Editor / OS noise
+.idea/
+.vscode/
+*.rs.bk
+Thumbs.db
