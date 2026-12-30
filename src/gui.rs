@@ -42,6 +42,17 @@ const RED: Color32 = Color32::from_rgb(248, 113, 113);
 /// 当前主题强调色（0xRRGGBB），由设置页实时修改。
 static THEME_RGB: AtomicU32 = AtomicU32::new(0x34D399);
 
+/// 当前「透明效果」开关状态（Windows 11 Mica 半透明窗口材质）。
+static TRANSPARENCY: AtomicBool = AtomicBool::new(false);
+
+fn transparency_on() -> bool {
+    TRANSPARENCY.load(Ordering::Relaxed)
+}
+
+fn set_transparency_enabled(on: bool) {
+    TRANSPARENCY.store(on, Ordering::Relaxed);
+}
+
 fn accent() -> Color32 {
     let v = THEME_RGB.load(Ordering::Relaxed);
     Color32::from_rgb(((v >> 16) & 0xFF) as u8, ((v >> 8) & 0xFF) as u8, (v & 0xFF) as u8)
@@ -67,64 +78,167 @@ fn alpha(c: Color32, a: u8) -> Color32 {
     Color32::from_rgba_unmultiplied(c.r(), c.g(), c.b(), a)
 }
 
-/// 主内容区背景：与 Windows 11 标题栏一致的深色 Mica 材质底色，由 CentralPanel 整体铺满，
-/// 同时通过 DWM 把系统标题栏染成同一颜色，使标题栏与内容区呈现为一体化表面。
+/// 主内容区背景：
+/// - 透明效果开启时使用 DWM Mica 系统背景，面板本身保持全透明（显示系统 Mica 材质）；
+/// - 关闭时使用与标题栏一致的深蓝灰不透明底色。
 fn background() -> Color32 {
-    BG
+    if transparency_on() {
+        Color32::TRANSPARENT
+    } else {
+        BG
+    }
 }
 
-/// Windows 11：让系统标题栏使用与主内容区相同的深色材质颜色（DWM caption color）。
+/// 侧栏表面：透明模式下使用半透明深色层，叠加在 Mica 背景之上。
+fn sidebar_fill() -> Color32 {
+    if transparency_on() {
+        Color32::from_rgba_unmultiplied(18, 22, 30, 168)
+    } else {
+        SIDEBAR
+    }
+}
+
+/// 卡片表面：透明模式下略微透出 Mica 壁纸颜色。
+fn card_fill() -> Color32 {
+    if transparency_on() {
+        Color32::from_rgba_unmultiplied(42, 46, 55, 208)
+    } else {
+        CARD
+    }
+}
+
+/// 次级填充表面（输入框/标签/进度条轨道等）。
+fn card2_fill() -> Color32 {
+    if transparency_on() {
+        Color32::from_rgba_unmultiplied(62, 68, 82, 225)
+    } else {
+        CARD2
+    }
+}
+
+/// Windows 11：初始化窗口材质。透明效果开启时启用 DWM Mica 系统背景并把标题栏交还系统 Mica 着色；
+/// 关闭时使用不透明标题栏 + 内容区同色。返回实际是否启用了透明效果。
 #[cfg(target_os = "windows")]
-fn apply_caption_material(cc: &eframe::CreationContext<'_>) {
+fn window_raw_handle(cc: &eframe::CreationContext<'_>) -> Option<isize> {
     use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+    let handle = cc.window_handle().ok()?;
+    let RawWindowHandle::Win32(w) = handle.as_raw() else {
+        return None;
+    };
+    Some(w.hwnd.get())
+}
+
+#[cfg(not(target_os = "windows"))]
+fn window_raw_handle(_cc: &eframe::CreationContext<'_>) -> Option<isize> {
+    None
+}
+
+#[cfg(target_os = "windows")]
+fn apply_window_material(cc: &eframe::CreationContext<'_>, transparent: bool) -> bool {
+    match window_raw_handle(cc) {
+        Some(raw) => apply_window_material_raw(raw as *mut core::ffi::c_void, transparent),
+        None => false,
+    }
+}
+
+#[cfg(not(target_os = "windows"))]
+fn apply_window_material(_cc: &eframe::CreationContext<'_>, _transparent: bool) -> bool {
+    false
+}
+
+/// 设置窗口材质（可在运行中切换透明效果时再次调用）。
+/// 透明效果开启时尝试启用 DWM Mica 标题栏；界面主体由应用内 Mica 壁纸材质渲染（兼容 OpenGL 窗口），
+/// 因此无论 DWM 是否支持 Mica，透明效果开关都可用。返回是否处于透明效果开启状态。
+#[cfg(target_os = "windows")]
+fn apply_window_material_raw(raw: *mut core::ffi::c_void, transparent: bool) -> bool {
     use windows::Win32::Foundation::HWND;
     use windows::Win32::Graphics::Dwm::{
-        DwmSetWindowAttribute, DWMWA_BORDER_COLOR, DWMWA_CAPTION_COLOR, DWMWA_TEXT_COLOR,
+        DwmSetWindowAttribute, DWMSBT_MAINWINDOW, DWMSBT_NONE, DWMWA_BORDER_COLOR,
+        DWMWA_CAPTION_COLOR, DWMWA_SYSTEMBACKDROP_TYPE, DWMWA_TEXT_COLOR,
         DWMWA_USE_IMMERSIVE_DARK_MODE,
     };
 
-    let Ok(handle) = cc.window_handle() else {
-        return;
-    };
-    let RawWindowHandle::Win32(w) = handle.as_raw() else {
-        return;
-    };
-    let hwnd = HWND(w.hwnd.get() as *mut core::ffi::c_void);
+    let hwnd = HWND(raw);
     // DWM COLORREF 为 0x00BBGGRR
     let colorref = |c: Color32| -> u32 {
         (c.r() as u32) | ((c.g() as u32) << 8) | ((c.b() as u32) << 16)
     };
     let dark = 1i32;
-    let caption = colorref(BG);
-    let text = colorref(TEXT);
-    let border = colorref(Color32::from_rgb(43, 47, 56));
     unsafe {
-        // Windows 10 1809+：深色标题栏；Windows 11 22000+：标题栏 / 标题文字 / 边框颜色
+        // Windows 10 1809+：深色标题栏
         let _ = DwmSetWindowAttribute(
             hwnd,
             DWMWA_USE_IMMERSIVE_DARK_MODE,
             &dark as *const i32 as *const core::ffi::c_void,
             std::mem::size_of::<i32>() as u32,
         );
+        if transparent {
+            // Windows 11 22H2+：尝试 Mica 主窗口背景（标题栏跟随壁纸着色）
+            let backdrop = DWMSBT_MAINWINDOW.0;
+            let mica_ok = DwmSetWindowAttribute(
+                hwnd,
+                DWMWA_SYSTEMBACKDROP_TYPE,
+                &backdrop as *const i32 as *const core::ffi::c_void,
+                std::mem::size_of::<i32>() as u32,
+            )
+            .is_ok();
+            if mica_ok {
+                let default_color = 0xFFFF_FFFFu32;
+                for attr in [DWMWA_CAPTION_COLOR, DWMWA_TEXT_COLOR, DWMWA_BORDER_COLOR] {
+                    let _ = DwmSetWindowAttribute(
+                        hwnd,
+                        attr,
+                        &default_color as *const u32 as *const core::ffi::c_void,
+                        std::mem::size_of::<u32>() as u32,
+                    );
+                }
+            } else {
+                let caption = colorref(Color32::from_rgb(24, 29, 38));
+                let text = colorref(TEXT);
+                let _ = DwmSetWindowAttribute(
+                    hwnd,
+                    DWMWA_CAPTION_COLOR,
+                    &caption as *const u32 as *const core::ffi::c_void,
+                    std::mem::size_of::<u32>() as u32,
+                );
+                let _ = DwmSetWindowAttribute(
+                    hwnd,
+                    DWMWA_TEXT_COLOR,
+                    &text as *const u32 as *const core::ffi::c_void,
+                    std::mem::size_of::<u32>() as u32,
+                );
+            }
+            return true;
+        }
+        // 不透明模式：关闭系统背景，标题栏染成与内容区相同颜色
+        let none = DWMSBT_NONE.0;
         let _ = DwmSetWindowAttribute(
             hwnd,
-            DWMWA_CAPTION_COLOR,
-            &caption as *const u32 as *const core::ffi::c_void,
-            std::mem::size_of::<u32>() as u32,
+            DWMWA_SYSTEMBACKDROP_TYPE,
+            &none as *const i32 as *const core::ffi::c_void,
+            std::mem::size_of::<i32>() as u32,
         );
-        let _ = DwmSetWindowAttribute(
-            hwnd,
-            DWMWA_TEXT_COLOR,
-            &text as *const u32 as *const core::ffi::c_void,
-            std::mem::size_of::<u32>() as u32,
-        );
-        let _ = DwmSetWindowAttribute(
-            hwnd,
-            DWMWA_BORDER_COLOR,
-            &border as *const u32 as *const core::ffi::c_void,
-            std::mem::size_of::<u32>() as u32,
-        );
+        let caption = colorref(BG);
+        let text = colorref(TEXT);
+        let border = colorref(Color32::from_rgb(43, 47, 56));
+        for (attr, value) in [
+            (DWMWA_CAPTION_COLOR, caption),
+            (DWMWA_TEXT_COLOR, text),
+            (DWMWA_BORDER_COLOR, border),
+        ] {
+            let _ = DwmSetWindowAttribute(
+                hwnd,
+                attr,
+                &value as *const u32 as *const core::ffi::c_void,
+                std::mem::size_of::<u32>() as u32,
+            );
+        }
     }
+    false
+}
+#[cfg(not(target_os = "windows"))]
+fn apply_window_material_raw(_raw: *mut core::ffi::c_void, _transparent: bool) -> bool {
+    false
 }
 
 /// 全局字号缩放：微软雅黑在相同字号下视觉偏小，整体约放大 16%（大标题约 8%）。
@@ -145,8 +259,11 @@ fn page_heading(ui: &mut Ui, _kicker: &str, title: &str, subtitle: &str) {
     });
 }
 
-const THEME_PRESETS: [(&str, [u8; 3]); 8] = [
+const THEME_PRESETS: [(&str, [u8; 3]); 12] = [
+    ("Windows 蓝", [0, 120, 215]),
+    ("海蓝", [0, 153, 188]),
     ("薄荷绿", [52, 211, 153]),
+    ("翠绿", [16, 137, 62]),
     ("天空蓝", [56, 189, 248]),
     ("紫罗兰", [167, 139, 250]),
     ("珊瑚橙", [251, 146, 60]),
@@ -154,6 +271,7 @@ const THEME_PRESETS: [(&str, [u8; 3]); 8] = [
     ("琥珀金", [251, 191, 36]),
     ("青碧", [45, 212, 191]),
     ("绯红", [248, 113, 113]),
+    ("石墨灰", [105, 112, 120]),
 ];
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -234,6 +352,12 @@ struct App {
     settings_initialized: bool,
     autostart_enabled: bool,
     accent_edit: [u8; 3],
+    /// 透明效果（Windows 11 Mica）当前是否生效
+    transparency: bool,
+    /// 主窗口原生句柄（用于运行中切换 DWM 材质）
+    window_raw: Option<isize>,
+    /// Mica 壁纸材质纹理（透明效果开启时作为窗口背景，半透明表面叠加其上）
+    mica_tex: Option<egui::TextureHandle>,
 
     // 系统托盘与窗口关闭行为
     tray: Option<tray_icon::TrayIcon>,
@@ -266,8 +390,9 @@ impl App {
         set_accent(Color32::from_rgb(accent_rgb[0], accent_rgb[1], accent_rgb[2]));
         install_fonts(&cc.egui_ctx);
         install_visuals(&cc.egui_ctx);
-        #[cfg(target_os = "windows")]
-        apply_caption_material(&cc);
+        let window_raw = window_raw_handle(&cc);
+        let transparency = apply_window_material(&cc, cfg.transparency);
+        set_transparency_enabled(transparency);
 
         let db = match store::open() {
             Ok(db) => db,
@@ -334,6 +459,9 @@ impl App {
             settings_initialized: false,
             autostart_enabled: autostart::is_enabled(),
             accent_edit: accent_rgb,
+            transparency,
+            window_raw,
+            mica_tex: Some(build_mica_texture(&cc.egui_ctx)),
             tray,
             tray_error,
             exit_requested,
@@ -381,6 +509,9 @@ impl App {
             settings_initialized: false,
             autostart_enabled: autostart::is_enabled(),
             accent_edit: [52, 211, 153],
+            transparency: false,
+            window_raw: None,
+            mica_tex: None,
             tray: None,
             tray_error: None,
             exit_requested: Arc::new(AtomicBool::new(false)),
@@ -414,6 +545,42 @@ impl App {
 
     fn toast(&mut self, msg: impl Into<String>) {
         self.toast = Some((msg.into(), Instant::now()));
+    }
+
+    /// 实时切换 DWM Mica 透明材质并保存配置
+    fn apply_transparency(&mut self, on: bool) {
+        if on {
+            let ok = match self.window_raw {
+                Some(raw) => apply_window_material_raw(raw as *mut std::ffi::c_void, true),
+                None => false,
+            };
+            if !ok {
+                self.toast("当前系统不支持透明效果，已保持不透明");
+                return;
+            }
+        } else if let Some(raw) = self.window_raw {
+            let _ = apply_window_material_raw(raw as *mut std::ffi::c_void, false);
+        }
+        self.transparency = on;
+        set_transparency_enabled(on);
+        let mut cfg = self.shared.config();
+        if cfg.transparency != on {
+            cfg.transparency = on;
+            self.save_config(
+                cfg,
+                Some(if on {
+                    "已开启透明效果（Mica）"
+                } else {
+                    "已关闭透明效果"
+                }),
+            );
+        } else {
+            self.toast(if on {
+                "已开启透明效果（Mica）"
+            } else {
+                "已关闭透明效果"
+            });
+        }
     }
 
     /// 应用并保存主题强调色（同时实时更新界面与配置）
@@ -608,6 +775,11 @@ impl App {
 }
 
 impl eframe::App for App {
+    fn clear_color(&self, _visuals: &egui::Visuals) -> [f32; 4] {
+        // 窗口底层始终用不透明深色清屏，透明模式由应用内 Mica 壁纸材质绘制背景
+        BG.to_normalized_gamma_f32()
+    }
+
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         if ctx.input(|i| i.viewport().close_requested())
             && self.shared.config().close_to_tray()
@@ -625,16 +797,41 @@ impl eframe::App for App {
         }
         ctx.request_repaint_after(Duration::from_millis(250));
 
+        // 透明效果：先在整个窗口底层绘制 Mica 壁纸材质（模糊壁纸 + 深色着色），
+        // 侧栏与卡片再以半透明表面叠加其上。
+        // 透明效果：在各面板内容之前绘制 Mica 壁纸材质（模糊壁纸 + 深色着色），
+        // 侧栏与卡片再以半透明表面叠加其上。
+        let mica_tex = if self.transparency {
+            self.mica_tex.clone()
+        } else {
+            None
+        };
+        let sidebar_bg = if self.transparency {
+            Color32::TRANSPARENT
+        } else {
+            SIDEBAR
+        };
+        let central_bg = if self.transparency {
+            Color32::TRANSPARENT
+        } else {
+            BG
+        };
+
         // 侧边栏
         egui::SidePanel::left("sidebar")
             .resizable(false)
             .exact_width(228.0)
             .frame(
                 egui::Frame::none()
-                    .fill(SIDEBAR)
+                    .fill(sidebar_bg)
                     .inner_margin(Margin::symmetric(12.0, 16.0)),
             )
-            .show(ctx, |ui| self.sidebar(ui));
+            .show(ctx, |ui| {
+                if let Some(tex) = &mica_tex {
+                    paint_mica_panel(ui, tex, Some(sidebar_fill()));
+                }
+                self.sidebar(ui);
+            });
 
         if self.page == Page::ListenBrainz {
             self.maybe_auto_load_lb();
@@ -644,10 +841,13 @@ impl eframe::App for App {
         egui::CentralPanel::default()
             .frame(
                 egui::Frame::none()
-                    .fill(background())
+                    .fill(central_bg)
                     .inner_margin(Margin::symmetric(28.0, 22.0)),
             )
             .show(ctx, |ui| {
+                if let Some(tex) = &mica_tex {
+                    paint_mica_panel(ui, tex, None);
+                }
                 if let Some(err) = self.startup_error.clone() {
                     card(ui, |ui| {
                         ui.colored_label(RED, err);
@@ -671,7 +871,7 @@ impl eframe::App for App {
                     .anchor(Align2::CENTER_BOTTOM, vec2(0.0, -24.0))
                     .show(ctx, |ui| {
                         egui::Frame::none()
-                            .fill(CARD)
+                            .fill(card_fill())
                             .stroke(Stroke::new(1.0_f32, Color32::from_rgb(78, 84, 98)))
                             .rounding(Rounding::same(8.0))
                             .inner_margin(Margin::symmetric(20.0, 10.0))
@@ -690,6 +890,36 @@ impl eframe::App for App {
         if let Some(h) = self.engine.take() {
             h.stop();
         }
+    }
+}
+
+/// 在面板内容之前铺一层 Mica 壁纸材质（按面板在窗口中的位置映射纹理 UV），
+/// 再叠加深色着色与可选的面板表面色。
+fn paint_mica_panel(ui: &Ui, tex: &egui::TextureHandle, overlay: Option<Color32>) {
+    let rect = ui.clip_rect();
+    let screen = ui.ctx().screen_rect();
+    if screen.width() <= 1.0 || screen.height() <= 1.0 || rect.width() <= 1.0 {
+        return;
+    }
+    let uv = Rect::from_min_max(
+        pos2(
+            (rect.min.x - screen.min.x) / screen.width(),
+            (rect.min.y - screen.min.y) / screen.height(),
+        ),
+        pos2(
+            (rect.max.x - screen.min.x) / screen.width(),
+            (rect.max.y - screen.min.y) / screen.height(),
+        ),
+    );
+    let p = ui.painter();
+    p.image(tex.id(), rect, uv, Color32::WHITE);
+    p.rect_filled(
+        rect,
+        Rounding::ZERO,
+        Color32::from_rgba_unmultiplied(16, 20, 28, 188),
+    );
+    if let Some(c) = overlay {
+        p.rect_filled(rect, Rounding::ZERO, c);
     }
 }
 
@@ -774,7 +1004,7 @@ impl App {
             .cloned();
 
         let frame_resp = egui::Frame::none()
-            .fill(CARD)
+            .fill(card_fill())
             .stroke(Stroke::new(1.0_f32, BORDER_SOFT))
             .rounding(Rounding::same(8.0))
             .inner_margin(Margin::same(10.0));
@@ -815,7 +1045,7 @@ impl App {
                                     img.width,
                                     img.height,
                                     8.0,
-                                    CARD,
+                                    card_fill(),
                                 );
                                 drew_cover = true;
                             }
@@ -874,7 +1104,7 @@ impl App {
                         0.0
                     };
                     let (bar, _) = ui.allocate_exact_size(vec2(ui.available_width(), 3.0), Sense::hover());
-                    ui.painter().rect_filled(bar, Rounding::same(1.5), CARD2);
+                    ui.painter().rect_filled(bar, Rounding::same(1.5), card2_fill());
                     let fw = bar.width() * frac;
                     if fw > 1.0 {
                         ui.painter().rect_filled(
@@ -918,7 +1148,7 @@ fn nav_item(ui: &mut Ui, page: Page, selected: bool) -> bool {
     let p = ui.painter();
     if selected {
         // WinUI NavigationView：中性选中底色 + 左侧主题色短指示条
-        p.rect_filled(rect, Rounding::same(4.0), CARD);
+        p.rect_filled(rect, Rounding::same(4.0), card_fill());
         let bar = Rect::from_min_size(
             pos2(rect.left() + 1.0, rect.center().y - 8.0),
             vec2(3.0, 16.0),
@@ -1304,7 +1534,7 @@ impl App {
                             img.width,
                             img.height,
                             8.0,
-                            CARD,
+                            card_fill(),
                         );
                         drew_cover = true;
                     }
@@ -1322,7 +1552,7 @@ impl App {
                             badge(ui, "● 已暂停", AMBER, Color32::from_rgba_unmultiplied(251, 191, 36, 24));
                         }
                         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                            badge(ui, &s.app_name, MUTED, CARD2);
+                            badge(ui, &s.app_name, MUTED, card2_fill());
                         });
                     });
                     ui.add_space(6.0);
@@ -1405,7 +1635,7 @@ impl App {
                 ui.horizontal(|ui| {
                     let (icon, _) = ui.allocate_exact_size(vec2(28.0, 28.0), Sense::hover());
                     if let Some((tex_id, w, h)) = icon_tex.get(idx).and_then(|x| *x) {
-                        draw_texture_rounded(ui.painter(), icon, tex_id, w, h, 7.0, CARD);
+                        draw_texture_rounded(ui.painter(), icon, tex_id, w, h, 7.0, card_fill());
                     } else {
                         draw_app_letter_icon(ui.painter(), icon, &s.app_name);
                     }
@@ -1614,7 +1844,7 @@ impl App {
                                         w,
                                         h,
                                         5.0,
-                                        CARD,
+                                        card_fill(),
                                     );
                                     ui.add_space(4.0);
                                 }
@@ -2138,7 +2368,7 @@ impl App {
 
 fn lb_chip(ui: &mut Ui, label: &str, value: &str, color: Color32) {
     egui::Frame::none()
-        .fill(CARD2)
+        .fill(card2_fill())
         .rounding(Rounding::same(8.0))
         .inner_margin(Margin::symmetric(10.0, 6.0))
         .show(ui, |ui| {
@@ -2368,7 +2598,7 @@ fn lb_album_collage(ui: &mut Ui, albums: &[crate::listenbrainz::LbAlbum], width:
                         Rounding::same(8.0),
                         Stroke::new(1.0_f32, Color32::from_rgba_unmultiplied(255, 255, 255, 36)),
                     );
-                    clip_rounded_corners(p, rect, 8.0, CARD);
+                    clip_rounded_corners(p, rect, 8.0, card_fill());
                     resp.on_hover_text(format!(
                         "{}\n{} · {} 次",
                         a.name,
@@ -2950,7 +3180,7 @@ fn region_label(code: &str) -> String {
 // ==================== 设置页 ====================
 
 impl App {
-    fn page_settings(&mut self, ui: &mut Ui) {
+fn page_settings(&mut self, ui: &mut Ui) {
         let cfg = self.shared.config();
         if !self.settings_initialized {
             self.username_input = cfg.username.clone();
@@ -2962,311 +3192,567 @@ impl App {
             self.settings_initialized = true;
         }
 
-        page_heading(ui, "PREFERENCES", "设置", "配置保存在项目目录 config.toml；保存后立即生效");
+        page_heading(ui, "PREFERENCES", "设置", "外观、上报规则、窗口行为与数据文件；修改后立即生效");
         ui.add_space(12.0);
 
         ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
-            let w = ui.available_width().min(900.0);
+            let w = ui.available_width().min(920.0);
+            ui.set_width(w);
 
-            // ---- ListenBrainz ----
-            ui.allocate_ui_with_layout(vec2(w, 250.0), Layout::top_down(Align::Min), |ui| {
-                card(ui, |ui| {
-                    ui.set_min_width(w - 32.0);
-                    ui.label(RichText::new("ListenBrainz").size(font_size(15.0)).color(TEXT).strong());
-                    ui.add_space(10.0);
-
-                    // Token 状态
-                    ui.horizontal(|ui| {
-                        ui.add_sized([110.0, 20.0], Label::new(RichText::new("User Token").size(font_size(12.5)).color(MUTED)));
-                        if cfg.token.is_empty() {
-                            badge(ui, "未配置", AMBER, Color32::from_rgba_unmultiplied(251, 191, 36, 24));
-                        } else {
-                            badge(ui, &mask_token(&cfg.token), accent(), alpha(accent(), 26));
-                        }
-                    });
-                    ui.add_space(6.0);
-                    ui.horizontal(|ui| {
-                        ui.add_sized([110.0, 20.0], Label::new(RichText::new("设置新 Token").size(font_size(12.5)).color(MUTED)));
-                        ui.add(
-                            egui::TextEdit::singleline(&mut self.token_input)
-                                .password(true)
-                                .desired_width(360.0)
-                                .hint_text(
-                                    RichText::new("粘贴 ListenBrainz → Settings → Access token")
-                                        .color(Color32::from_rgb(92, 102, 120)),
-                                ),
-                        );
-                        let btn_text = if self.token_checking { "校验中..." } else { "校验并保存" };
-                        if ui
-                            .add_enabled(!self.token_checking, egui::Button::new(RichText::new(btn_text).size(font_size(12.5))))
-                            .clicked()
-                        {
-                            self.start_token_check();
-                        }
-                    });
-                    if let Some((col, msg)) = &self.token_status {
-                        ui.add_space(4.0);
-                        ui.horizontal(|ui| {
-                            ui.add_space(110.0);
-                            ui.add(Label::new(RichText::new(msg).size(font_size(11.5)).color(*col)).truncate());
-                        });
-                    }
-                    ui.add_space(12.0);
-
-                    // 用户名
-                    ui.horizontal(|ui| {
-                        ui.add_sized([110.0, 20.0], Label::new(RichText::new("用户名").size(font_size(12.5)).color(MUTED)));
-                        ui.add(
-                            egui::TextEdit::singleline(&mut self.username_input)
-                                .desired_width(220.0)
-                                .hint_text(
-                                    RichText::new("用于 ListenBrainz 页面查看公开统计")
-                                        .color(Color32::from_rgb(92, 102, 120)),
-                                ),
-                        );
-                    });
+            // ---- 外观与窗口行为（WinUI 设置卡片：图标 + 标题/说明 + 右侧开关） ----
+            let mut toggle_transparency = false;
+            let mut toggle_tray: Option<bool> = None;
+            let mut toggle_autostart = false;
+            settings_card(ui, |ui| {
+                if setting_row_toggle(
+                    ui,
+                    SetIcon::Transparency,
+                    "透明效果",
+                    "窗口和表面显示半透明（Windows 11 Mica 材质）",
+                    self.transparency,
+                ) {
+                    toggle_transparency = true;
+                }
+                settings_divider(ui);
+                let close_to_tray = cfg.close_to_tray();
+                if setting_row_toggle(
+                    ui,
+                    SetIcon::Window,
+                    "关闭窗口时最小化到系统托盘",
+                    "关闭后继续后台统计，可从托盘恢复或退出；关闭此项则直接退出应用",
+                    close_to_tray,
+                ) {
+                    toggle_tray = Some(!close_to_tray);
+                }
+                settings_divider(ui);
+                if setting_row_toggle(
+                    ui,
+                    SetIcon::Power,
+                    "开机自启",
+                    "登录 Windows 后自动启动本程序（写入当前用户启动项）",
+                    self.autostart_enabled,
+                ) {
+                    toggle_autostart = true;
+                }
+                if let Some(err) = &self.tray_error {
+                    ui.add_space(2.0);
+                    ui.label(RichText::new(err).size(font_size(11.0)).color(AMBER));
                     ui.add_space(4.0);
-                    ui.horizontal(|ui| {
-                        ui.add_space(110.0);
+                }
+            });
+            if toggle_transparency {
+                let target = !self.transparency;
+                self.apply_transparency(target);
+                ui.ctx().request_repaint();
+            }
+            if let Some(to_tray) = toggle_tray {
+                let mut new_cfg = self.shared.config();
+                new_cfg.close_action = if to_tray {
+                    config::CLOSE_ACTION_TRAY.to_string()
+                } else {
+                    config::CLOSE_ACTION_QUIT.to_string()
+                };
+                self.save_config(
+                    new_cfg,
+                    Some(if to_tray {
+                        "关闭窗口时将最小化到系统托盘"
+                    } else {
+                        "关闭窗口时将直接退出应用"
+                    }),
+                );
+            }
+            if toggle_autostart {
+                let target = !self.autostart_enabled;
+                match autostart::set_enabled(target) {
+                    Ok(()) => {
+                        self.autostart_enabled = autostart::is_enabled();
+                        self.toast(if target { "已开启开机自启" } else { "已关闭开机自启" });
+                    }
+                    Err(e) => self.toast(format!("设置开机自启失败: {e:#}")),
+                }
+            }
+            ui.add_space(14.0);
+
+            // ---- 主题色（WinUI 颜色选择网格） ----
+            settings_card(ui, |ui| {
+                ui.add_space(2.0);
+                ui.horizontal(|ui| {
+                    let (ir, _) = ui.allocate_exact_size(vec2(28.0, 28.0), Sense::hover());
+                    draw_setting_icon(ui.painter(), ir, SetIcon::Theme, Color32::from_rgb(214, 220, 232));
+                    ui.add_space(12.0);
+                    ui.vertical(|ui| {
+                        ui.label(RichText::new("主题色").size(font_size(14.0)).color(TEXT));
                         ui.label(
-                            RichText::new("Token 仅保存在本机 config.toml，不会上传到其他服务")
-                                .size(font_size(11.0))
-                                .color(Color32::from_rgb(105, 114, 132)),
+                            RichText::new("实时应用到按钮、开关、导航高亮与统计图表")
+                                .size(font_size(11.5))
+                                .color(MUTED),
+                        );
+                    });
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        badge(
+                            ui,
+                            &config::rgb_to_hex(self.accent_edit),
+                            accent(),
+                            alpha(accent(), 28),
                         );
                     });
                 });
+                ui.add_space(10.0);
+                settings_divider(ui);
+                ui.add_space(10.0);
+                ui.label(RichText::new("Windows 颜色").size(font_size(12.0)).color(MUTED));
+                ui.add_space(6.0);
+                let mut clicked: Option<[u8; 3]> = None;
+                let sw = 40.0;
+                let sgap = 6.0;
+                let cols = 6usize;
+                for chunk in THEME_PRESETS.chunks(cols) {
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = sgap;
+                        ui.add_space(22.0);
+                        for (name, rgb) in chunk {
+                            let selected = self.accent_edit == *rgb;
+                            let col = Color32::from_rgb(rgb[0], rgb[1], rgb[2]);
+                            let (rect, resp) = ui.allocate_exact_size(vec2(sw, sw), Sense::click());
+                            ui.painter().rect_filled(rect, Rounding::same(4.0), col);
+                            if selected {
+                                // WinUI 取色器选中态：白色描边 + 白色对勾
+                                ui.painter().rect_stroke(
+                                    rect.expand(2.0),
+                                    Rounding::same(5.0),
+                                    Stroke::new(2.0_f32, Color32::WHITE),
+                                );
+                                let c = rect.center();
+                                ui.painter().add(Shape::line(
+                                    vec![
+                                        pos2(c.x - 7.0, c.y),
+                                        pos2(c.x - 2.0, c.y + 5.0),
+                                        pos2(c.x + 8.0, c.y - 6.0),
+                                    ],
+                                    Stroke::new(2.0_f32, Color32::WHITE),
+                                ));
+                            } else if resp.hovered() {
+                                ui.painter().rect_stroke(
+                                    rect.expand(1.5),
+                                    Rounding::same(5.0),
+                                    Stroke::new(1.0_f32, alpha(Color32::WHITE, 140)),
+                                );
+                            }
+                            let resp = resp.on_hover_text(format!("{name} {}", config::rgb_to_hex(*rgb)));
+                            if resp.clicked() {
+                                clicked = Some(*rgb);
+                            }
+                        }
+                    });
+                    ui.add_space(sgap);
+                }
+                if let Some(rgb) = clicked {
+                    self.apply_accent_color(rgb, Some("主题色已更新并保存"));
+                }
+                ui.add_space(4.0);
+                settings_divider(ui);
+                ui.add_space(10.0);
+                ui.label(RichText::new("自定义颜色").size(font_size(12.0)).color(MUTED));
+                ui.add_space(6.0);
+                ui.horizontal(|ui| {
+                    ui.add_space(22.0);
+                    let mut edit = self.accent_edit;
+                    let mut changed = false;
+                    for (label, idx) in [("R", 0usize), ("G", 1), ("B", 2)] {
+                        ui.label(RichText::new(label).size(font_size(11.5)).color(MUTED));
+                        ui.style_mut().spacing.slider_width = 92.0;
+                        if ui
+                            .add(egui::Slider::new(&mut edit[idx], 0..=255).show_value(true))
+                            .changed()
+                        {
+                            changed = true;
+                        }
+                        ui.add_space(6.0);
+                    }
+                    let col = Color32::from_rgb(edit[0], edit[1], edit[2]);
+                    let (swatch, _) = ui.allocate_exact_size(vec2(26.0, 26.0), Sense::hover());
+                    ui.painter().rect_filled(swatch, Rounding::same(4.0), col);
+                    ui.painter().rect_stroke(
+                        swatch,
+                        Rounding::same(4.0),
+                        Stroke::new(1.0_f32, alpha(Color32::WHITE, 90)),
+                    );
+                    ui.add_space(6.0);
+                    ui.label(RichText::new(config::rgb_to_hex(edit)).size(font_size(12.0)).color(TEXT));
+                    ui.add_space(8.0);
+                    if ui
+                        .add(
+                            egui::Button::new(
+                                RichText::new("保存自定义颜色")
+                                    .size(font_size(12.5))
+                                    .color(on_accent()),
+                            )
+                            .fill(accent())
+                            .rounding(Rounding::same(4.0)),
+                        )
+                        .clicked()
+                    {
+                        self.apply_accent_color(edit, Some("自定义主题色已保存"));
+                    }
+                    if changed {
+                        self.accent_edit = edit;
+                        set_accent(col);
+                    }
+                });
+                ui.add_space(10.0);
             });
-            ui.add_space(12.0);
+            ui.add_space(14.0);
 
             // ---- 上报规则 ----
-            ui.allocate_ui_with_layout(vec2(w, 210.0), Layout::top_down(Align::Min), |ui| {
-                card(ui, |ui| {
-                    ui.set_min_width(w - 32.0);
-                    ui.label(RichText::new("上报规则").size(font_size(15.0)).color(TEXT).strong());
-                    ui.add_space(10.0);
-                    ui.horizontal(|ui| {
-                        ui.add_sized([110.0, 20.0], Label::new(RichText::new("正在播放").size(font_size(12.5)).color(MUTED)));
-                        if toggle_switch(ui, self.playing_now) {
-                            self.playing_now = !self.playing_now;
-                        }
-                        ui.add_space(8.0);
-                        ui.label(
-                            RichText::new("曲目开始时向 ListenBrainz 发送 playing_now")
-                                .size(font_size(11.5))
-                                .color(MUTED),
+            settings_card(ui, |ui| {
+                if setting_row_toggle(
+                    ui,
+                    SetIcon::Signal,
+                    "正在播放",
+                    "曲目开始时向 ListenBrainz 发送 playing_now",
+                    self.playing_now,
+                ) {
+                    self.playing_now = !self.playing_now;
+                }
+                settings_divider(ui);
+                let row_h = 68.0;
+                ui.allocate_ui_with_layout(
+                    vec2(ui.available_width(), row_h),
+                    Layout::left_to_right(Align::Center),
+                    |ui| {
+                        let (ir, _) = ui.allocate_exact_size(vec2(28.0, 28.0), Sense::hover());
+                        draw_setting_icon(
+                            ui.painter(),
+                            ir,
+                            SetIcon::Rule,
+                            Color32::from_rgb(214, 220, 232),
                         );
-                    });
-                    ui.add_space(12.0);
-                    ui.horizontal(|ui| {
-                        ui.add_sized([110.0, 20.0], Label::new(RichText::new("记录门槛").size(font_size(12.5)).color(MUTED)));
-                        ui.style_mut().spacing.slider_width = 220.0;
-                        ui.add(
-                            egui::Slider::new(&mut self.threshold_percent, 1.0..=100.0)
-                                .suffix("%")
-                                .fixed_decimals(0),
-                        );
-                        ui.add_space(8.0);
-                        ui.label(
-                            RichText::new("门槛 = min(曲长 × 百分比, 4 分钟)")
-                                .size(font_size(11.5))
-                                .color(MUTED),
-                        );
-                    });
-                    ui.add_space(10.0);
-                    ui.horizontal(|ui| {
-                        ui.add_space(110.0);
-                        let save_btn = ui.add(
+                        ui.add_space(12.0);
+                        ui.vertical(|ui| {
+                            ui.label(RichText::new("记录门槛").size(font_size(14.0)).color(TEXT));
+                            ui.label(
+                                RichText::new("门槛 = min(曲长 × 百分比, 4 分钟)；当前百分比")
+                                    .size(font_size(11.5))
+                                    .color(MUTED),
+                            );
+                        });
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            ui.style_mut().spacing.slider_width = 220.0;
+                            ui.add(
+                                egui::Slider::new(&mut self.threshold_percent, 1.0..=100.0)
+                                    .suffix("%")
+                                    .fixed_decimals(0),
+                            );
+                        });
+                    },
+                );
+                settings_divider(ui);
+                ui.add_space(10.0);
+                ui.horizontal(|ui| {
+                    ui.add_space(6.0);
+                    if ui
+                        .add(
                             egui::Button::new(
                                 RichText::new("保存设置").size(font_size(13.0)).color(on_accent()).strong(),
                             )
-                            .fill(accent()),
-                        );
-                        if save_btn.clicked() {
-                            let mut new_cfg = self.shared.config();
-                            new_cfg.playing_now = self.playing_now;
-                            new_cfg.threshold_percent = self.threshold_percent;
-                            new_cfg.username = self.username_input.trim().to_string();
-                            self.save_config(new_cfg, Some("设置已保存，约 1 秒内生效"));
-                        }
-                    });
-                });
-            });
-            ui.add_space(12.0);
-
-            // ---- 主题色 ----
-            ui.allocate_ui_with_layout(vec2(w, 190.0), Layout::top_down(Align::Min), |ui| {
-                card(ui, |ui| {
-                    ui.set_min_width(w - 32.0);
-                    ui.label(RichText::new("主题色").size(font_size(15.0)).color(TEXT).strong());
-                    ui.add_space(4.0);
+                            .fill(accent())
+                            .rounding(Rounding::same(4.0))
+                            .min_size(vec2(112.0, 32.0)),
+                        )
+                        .clicked()
+                    {
+                        let mut new_cfg = self.shared.config();
+                        new_cfg.playing_now = self.playing_now;
+                        new_cfg.threshold_percent = self.threshold_percent;
+                        new_cfg.username = self.username_input.trim().to_string();
+                        self.save_config(new_cfg, Some("设置已保存，约 1 秒内生效"));
+                    }
+                    ui.add_space(8.0);
                     ui.label(
-                        RichText::new("自定义界面强调色，实时应用到按钮、开关、导航高亮与统计图表")
-                            .size(font_size(11.0))
+                        RichText::new("保存上报规则与 ListenBrainz 用户名")
+                            .size(font_size(11.5))
                             .color(MUTED),
                     );
-                    ui.add_space(10.0);
-                    ui.horizontal(|ui| {
-                        ui.add_sized([110.0, 20.0], Label::new(RichText::new("预设配色").size(font_size(12.5)).color(MUTED)));
-                        let mut clicked: Option<[u8; 3]> = None;
-                        for (name, rgb) in THEME_PRESETS {
-                            let selected = self.accent_edit == rgb;
-                            let col = Color32::from_rgb(rgb[0], rgb[1], rgb[2]);
-                            let (rect, resp) = ui.allocate_exact_size(vec2(30.0, 30.0), Sense::click());
-                            ui.painter().rect_filled(rect, Rounding::same(8.0), col);
-                            if selected {
-                                ui.painter().rect_stroke(
-                                    rect.expand(3.0),
-                                    Rounding::same(10.0),
-                                    Stroke::new(1.5_f32, TEXT),
-                                );
-                            }
-                            let resp = resp.on_hover_text(format!("{name} {}", config::rgb_to_hex(rgb)));
-                            if resp.clicked() {
-                                clicked = Some(rgb);
-                            }
-                        }
-                        if let Some(rgb) = clicked {
-                            self.apply_accent_color(rgb, Some("主题色已更新并保存"));
-                        }
-                    });
+                });
+                ui.add_space(8.0);
+            });
+            ui.add_space(14.0);
+
+            // ---- ListenBrainz 账户 ----
+            settings_card(ui, |ui| {
+                ui.add_space(4.0);
+                ui.horizontal(|ui| {
+                    let (ir, _) = ui.allocate_exact_size(vec2(28.0, 28.0), Sense::hover());
+                    draw_setting_icon(ui.painter(), ir, SetIcon::Signal, Color32::from_rgb(214, 220, 232));
                     ui.add_space(12.0);
-                    ui.horizontal(|ui| {
-                        ui.add_sized([110.0, 20.0], Label::new(RichText::new("自定义").size(font_size(12.5)).color(MUTED)));
-                        let mut edit = self.accent_edit;
-                        let mut changed = false;
-                        for (label, idx) in [("R", 0usize), ("G", 1), ("B", 2)] {
-                            ui.label(RichText::new(label).size(font_size(11.5)).color(MUTED));
-                            ui.style_mut().spacing.slider_width = 86.0;
-                            if ui
-                                .add(egui::Slider::new(&mut edit[idx], 0..=255).show_value(true))
-                                .changed()
-                            {
-                                changed = true;
-                            }
-                            ui.add_space(4.0);
-                        }
-                        let col = Color32::from_rgb(edit[0], edit[1], edit[2]);
-                        let (sw, _) = ui.allocate_exact_size(vec2(26.0, 26.0), Sense::hover());
-                        ui.painter().rect_filled(sw, Rounding::same(7.0), col);
-                        ui.label(RichText::new(config::rgb_to_hex(edit)).size(font_size(12.0)).color(TEXT));
-                        if changed {
-                            self.accent_edit = edit;
-                            set_accent(col);
-                        }
-                        if ui
-                            .add(
-                                egui::Button::new(
-                                    RichText::new("保存自定义颜色").size(font_size(12.5)).color(on_accent()).strong(),
-                                )
-                                .fill(accent()),
-                            )
-                            .clicked()
-                        {
-                            self.apply_accent_color(edit, Some("自定义主题色已保存"));
-                        }
-                    });
-                });
-            });
-            ui.add_space(12.0);
-
-            // ---- 窗口与启动 ----
-            ui.allocate_ui_with_layout(vec2(w, 170.0), Layout::top_down(Align::Min), |ui| {
-                card(ui, |ui| {
-                    ui.set_min_width(w - 32.0);
-                    ui.label(RichText::new("窗口与启动").size(font_size(15.0)).color(TEXT).strong());
-                    ui.add_space(10.0);
-
-                    ui.horizontal(|ui| {
-                        ui.add_sized([110.0, 20.0], Label::new(RichText::new("关闭窗口时").size(font_size(12.5)).color(MUTED)));
-                        let close_to_tray = cfg.close_to_tray();
-                        if pill(ui, "最小化到托盘", close_to_tray) && !close_to_tray {
-                            let mut new_cfg = self.shared.config();
-                            new_cfg.close_action = config::CLOSE_ACTION_TRAY.to_string();
-                            self.save_config(new_cfg, Some("关闭窗口时将最小化到系统托盘"));
-                        }
-                        if pill(ui, "退出应用", !close_to_tray) && close_to_tray {
-                            let mut new_cfg = self.shared.config();
-                            new_cfg.close_action = config::CLOSE_ACTION_QUIT.to_string();
-                            self.save_config(new_cfg, Some("关闭窗口时将直接退出应用"));
-                        }
-                        ui.add_space(8.0);
+                    ui.vertical(|ui| {
+                        ui.label(RichText::new("ListenBrainz 账户").size(font_size(14.0)).color(TEXT));
                         ui.label(
-                            RichText::new("最小化到托盘后继续后台统计，可从托盘菜单恢复或退出")
+                            RichText::new("User Token 仅保存在本机 config.toml，不会上传到其他服务")
                                 .size(font_size(11.5))
                                 .color(MUTED),
                         );
                     });
-                    ui.add_space(10.0);
-                    ui.horizontal(|ui| {
-                        ui.add_sized([110.0, 20.0], Label::new(RichText::new("开机自启").size(font_size(12.5)).color(MUTED)));
-                        if toggle_switch(ui, self.autostart_enabled) {
-                            let target = !self.autostart_enabled;
-                            match autostart::set_enabled(target) {
-                                Ok(()) => {
-                                    self.autostart_enabled = autostart::is_enabled();
-                                    self.toast(if target {
-                                        "已开启开机自启"
-                                    } else {
-                                        "已关闭开机自启"
-                                    });
-                                }
-                                Err(e) => self.toast(format!("设置开机自启失败: {e:#}")),
-                            }
-                        }
-                        ui.add_space(8.0);
-                        ui.label(
-                            RichText::new("登录 Windows 后自动启动本程序（写入当前用户启动项）")
-                                .size(font_size(11.5))
-                                .color(MUTED),
-                        );
-                    });
-                    if let Some(err) = &self.tray_error {
-                        ui.add_space(6.0);
-                        ui.label(RichText::new(err).size(font_size(11.0)).color(AMBER));
+                });
+                ui.add_space(8.0);
+                settings_divider(ui);
+                ui.add_space(8.0);
+                ui.horizontal(|ui| {
+                    ui.add_sized(
+                        [110.0, 22.0],
+                        Label::new(RichText::new("User Token").size(font_size(12.5)).color(MUTED)),
+                    );
+                    if cfg.token.is_empty() {
+                        badge(ui, "未配置", AMBER, Color32::from_rgba_unmultiplied(251, 191, 36, 24));
+                    } else {
+                        badge(ui, &mask_token(&cfg.token), accent(), alpha(accent(), 26));
                     }
                 });
-            });
-            ui.add_space(12.0);
-
-            // ---- 数据文件 ----
-            ui.allocate_ui_with_layout(vec2(w, 170.0), Layout::top_down(Align::Min), |ui| {
-                card(ui, |ui| {
-                    ui.set_min_width(w - 32.0);
-                    ui.label(RichText::new("数据与日志").size(font_size(15.0)).color(TEXT).strong());
-                    ui.add_space(8.0);
-                    for (k, p) in [
-                        ("配置文件", config::config_path()),
-                        ("播放历史 / 上报队列", config::db_path()),
-                        ("运行日志", config::log_path()),
-                    ] {
-                        ui.horizontal(|ui| {
-                            ui.add_sized([150.0, 18.0], Label::new(RichText::new(k).size(font_size(12.0)).color(MUTED)));
-                            ui.label(RichText::new(p.display().to_string()).size(font_size(12.0)).color(TEXT));
-                        });
+                ui.add_space(8.0);
+                ui.horizontal(|ui| {
+                    ui.add_sized(
+                        [110.0, 22.0],
+                        Label::new(RichText::new("设置新 Token").size(font_size(12.5)).color(MUTED)),
+                    );
+                    ui.add(
+                        egui::TextEdit::singleline(&mut self.token_input)
+                            .password(true)
+                            .desired_width(380.0)
+                            .hint_text(
+                                RichText::new("粘贴 ListenBrainz → Settings → Access token")
+                                    .color(Color32::from_rgb(120, 128, 144)),
+                            ),
+                    );
+                    let btn_text = if self.token_checking { "校验中..." } else { "校验并保存" };
+                    if ui
+                        .add_enabled(
+                            !self.token_checking,
+                            egui::Button::new(RichText::new(btn_text).size(font_size(12.5))),
+                        )
+                        .clicked()
+                    {
+                        self.start_token_check();
                     }
+                });
+                if let Some((col, msg)) = &self.token_status {
+                    ui.add_space(4.0);
+                    ui.horizontal(|ui| {
+                        ui.add_space(110.0);
+                        ui.add(Label::new(RichText::new(msg).size(font_size(11.5)).color(*col)).truncate());
+                    });
+                }
+                ui.add_space(10.0);
+                ui.horizontal(|ui| {
+                    ui.add_sized(
+                        [110.0, 22.0],
+                        Label::new(RichText::new("用户名").size(font_size(12.5)).color(MUTED)),
+                    );
+                    ui.add(
+                        egui::TextEdit::singleline(&mut self.username_input)
+                            .desired_width(240.0)
+                            .hint_text(
+                                RichText::new("用于 ListenBrainz 页面查看公开统计")
+                                    .color(Color32::from_rgb(120, 128, 144)),
+                            ),
+                    );
                     ui.add_space(8.0);
                     ui.label(
-                        RichText::new(format!(
-                            "windows-listenbrainz-smtc v{} · 数据均保存在项目目录中",
-                            env!("CARGO_PKG_VERSION")
-                        ))
-                        .size(font_size(11.0))
-                        .color(Color32::from_rgb(105, 114, 132)),
+                        RichText::new("保存后生效")
+                            .size(font_size(11.5))
+                            .color(MUTED),
                     );
                 });
+                ui.add_space(8.0);
             });
-            ui.add_space(16.0);
+            ui.add_space(14.0);
+
+            // ---- 数据与日志 ----
+            settings_card(ui, |ui| {
+                ui.add_space(4.0);
+                ui.horizontal(|ui| {
+                    let (ir, _) = ui.allocate_exact_size(vec2(28.0, 28.0), Sense::hover());
+                    draw_setting_icon(ui.painter(), ir, SetIcon::Storage, Color32::from_rgb(214, 220, 232));
+                    ui.add_space(12.0);
+                    ui.vertical(|ui| {
+                        ui.label(RichText::new("数据与日志").size(font_size(14.0)).color(TEXT));
+                        ui.label(
+                            RichText::new(format!(
+                                "windows-listenbrainz-smtc v{} · 数据均保存在项目目录中",
+                                env!("CARGO_PKG_VERSION")
+                            ))
+                            .size(font_size(11.5))
+                            .color(MUTED),
+                        );
+                    });
+                });
+                ui.add_space(8.0);
+                settings_divider(ui);
+                ui.add_space(8.0);
+                for (k, p) in [
+                    ("配置文件", config::config_path()),
+                    ("播放历史 / 上报队列", config::db_path()),
+                    ("运行日志", config::log_path()),
+                ] {
+                    ui.horizontal(|ui| {
+                        ui.add_sized(
+                            [150.0, 20.0],
+                            Label::new(RichText::new(k).size(font_size(12.0)).color(MUTED)),
+                        );
+                        ui.add(
+                            Label::new(RichText::new(p.display().to_string()).size(font_size(12.0)).color(TEXT))
+                                .truncate(),
+                        );
+                    });
+                }
+                ui.add_space(8.0);
+            });
+            ui.add_space(20.0);
         });
     }
+}
+
+#[derive(Clone, Copy)]
+enum SetIcon {
+    Transparency,
+    Window,
+    Power,
+    Theme,
+    Signal,
+    Rule,
+    Storage,
+}
+
+/// WinUI 风格设置行图标：简约线性图形（28×28 区域内绘制）
+fn draw_setting_icon(p: &Painter, rect: Rect, icon: SetIcon, color: Color32) {
+    let s = Stroke::new(1.6_f32, color);
+    let r = rect.shrink(4.0);
+    let c = r.center();
+    match icon {
+        SetIcon::Transparency => {
+            // 两块错位叠放的圆角面板，表达半透明材质
+            let back = Rect::from_min_size(pos2(r.left(), r.top() + 4.0), vec2(13.0, 13.0));
+            let front = Rect::from_min_size(pos2(r.left() + 5.0, r.top()), vec2(13.0, 13.0));
+            p.rect_stroke(back, Rounding::same(3.0), s);
+            p.rect_filled(front, Rounding::same(3.0), card_fill());
+            p.rect_stroke(front, Rounding::same(3.0), s);
+        }
+        SetIcon::Window => {
+            p.rect_stroke(r, Rounding::same(2.5), s);
+            p.line_segment(
+                [pos2(r.left(), r.top() + 5.5), pos2(r.right(), r.top() + 5.5)],
+                s,
+            );
+            p.line_segment(
+                [pos2(r.left() + 4.0, r.top() + 2.8), pos2(r.left() + 5.0, r.top() + 2.8)],
+                Stroke::new(2.0_f32, color),
+            );
+        }
+        SetIcon::Power => {
+            p.circle_stroke(c, 7.0, s);
+            p.line_segment([pos2(c.x, c.y - 8.5), pos2(c.x, c.y - 1.0)], s);
+        }
+        SetIcon::Theme => {
+            p.circle_stroke(c, 7.0, s);
+            p.circle_filled(pos2(c.x - 2.8, c.y - 2.0), 1.6, color);
+            p.circle_filled(pos2(c.x + 2.8, c.y - 2.0), 1.6, color);
+            p.circle_filled(pos2(c.x, c.y + 3.0), 1.6, color);
+        }
+        SetIcon::Signal => {
+            for (i, h) in [6.0f32, 12.0, 8.0, 14.0, 7.0].iter().enumerate() {
+                let x = r.left() + 2.0 + i as f32 * 4.6;
+                p.line_segment(
+                    [pos2(x, c.y + 7.0 - h), pos2(x, c.y + 7.0)],
+                    Stroke::new(2.0_f32, color),
+                );
+            }
+        }
+        SetIcon::Rule => {
+            for (i, y) in [0.22f32, 0.5, 0.78].iter().enumerate() {
+                let cy = r.top() + r.height() * y;
+                p.line_segment([pos2(r.left(), cy), pos2(r.right(), cy)], s);
+                let kx = if i == 1 { r.left() + r.width() * 0.34 } else { r.left() + r.width() * 0.68 };
+                p.circle_filled(pos2(kx, cy), 2.4, color);
+            }
+        }
+        SetIcon::Storage => {
+            for y in [0.25f32, 0.5, 0.75].iter() {
+                let cy = r.top() + r.height() * y;
+                p.rect_stroke(
+                    Rect::from_min_max(pos2(r.left(), cy - 2.5), pos2(r.right(), cy + 3.5)),
+                    Rounding::same(1.5),
+                    s,
+                );
+            }
+        }
+    }
+}
+
+fn settings_card<R>(ui: &mut Ui, add: impl FnOnce(&mut Ui) -> R) -> R {
+    egui::Frame::none()
+        .fill(card_fill())
+        .stroke(Stroke::new(1.0_f32, BORDER_SOFT))
+        .rounding(Rounding::same(4.0))
+        .inner_margin(Margin::symmetric(10.0, 8.0))
+        .show(ui, add)
+        .inner
+}
+
+fn settings_divider(ui: &mut Ui) {
+    let w = ui.available_width();
+    let (rect, _) = ui.allocate_exact_size(vec2(w, 1.0), Sense::hover());
+    ui.painter().rect_filled(
+        rect,
+        Rounding::ZERO,
+        Color32::from_rgba_unmultiplied(255, 255, 255, 14),
+    );
+}
+
+/// WinUI 设置行：左侧图标 + 标题/副标题，右侧「开/关」文字 + ToggleSwitch
+fn setting_row_toggle(
+    ui: &mut Ui,
+    icon: SetIcon,
+    title: &str,
+    subtitle: &str,
+    on: bool,
+) -> bool {
+    let full = ui.available_width();
+    let mut toggled = false;
+    ui.allocate_ui_with_layout(vec2(full, 68.0), Layout::left_to_right(Align::Center), |ui| {
+        ui.set_min_width(full);
+        ui.spacing_mut().item_spacing.x = 0.0;
+        ui.add_space(4.0);
+        let (ir, _) = ui.allocate_exact_size(vec2(28.0, 28.0), Sense::hover());
+        draw_setting_icon(ui.painter(), ir, icon, Color32::from_rgb(214, 220, 232));
+        ui.add_space(12.0);
+        let text_w = (full - 4.0 - 28.0 - 12.0 - 118.0).max(120.0);
+        ui.allocate_ui_with_layout(vec2(text_w, 68.0), Layout::top_down(Align::Min), |ui| {
+            ui.add_space(12.0);
+            ui.add(Label::new(RichText::new(title).size(font_size(14.0)).color(TEXT)).truncate());
+            ui.add_space(3.0);
+            ui.add(Label::new(RichText::new(subtitle).size(font_size(11.5)).color(MUTED)).truncate());
+        });
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            if toggle_switch(ui, on) {
+                toggled = true;
+            }
+            ui.add_space(10.0);
+            ui.label(
+                RichText::new(if on { "开" } else { "关" })
+                    .size(font_size(12.0))
+                    .color(if on { accent() } else { MUTED }),
+            );
+        });
+    });
+    toggled
 }
 
 // ==================== 复用绘制辅助 ====================
 
 fn card<R>(ui: &mut Ui, add: impl FnOnce(&mut Ui) -> R) -> R {
     egui::Frame::none()
-        .fill(CARD)
+        .fill(card_fill())
         .stroke(Stroke::new(1.0_f32, BORDER_SOFT))
-        .rounding(Rounding::same(8.0))
+        .rounding(Rounding::same(4.0))
         .inner_margin(Margin::same(16.0))
         .show(ui, add)
         .inner
@@ -3298,7 +3784,7 @@ fn pill(ui: &mut Ui, text: &str, active: bool) -> bool {
         let fill = if resp.hovered() {
             Color32::from_rgba_unmultiplied(255, 255, 255, 12)
         } else {
-            CARD
+            card_fill()
         };
         p.rect_filled(rect, Rounding::same(4.0), fill);
         p.rect_stroke(rect, Rounding::same(4.0), Stroke::new(1.0_f32, Color32::from_rgb(80, 87, 102)));
@@ -3312,16 +3798,22 @@ fn pill(ui: &mut Ui, text: &str, active: bool) -> bool {
 }
 
 fn toggle_switch(ui: &mut Ui, on: bool) -> bool {
-    let (rect, resp) = ui.allocate_exact_size(vec2(40.0, 22.0), Sense::click());
+    // WinUI 3 ToggleSwitch：40×20 轨道、12px 圆形滑块、关闭态描边空心
+    let (rect, resp) = ui.allocate_exact_size(vec2(40.0, 20.0), Sense::click());
+    let p = ui.painter();
     if on {
-        ui.painter().rect_filled(rect, Rounding::same(11.0), accent());
+        p.rect_filled(rect, Rounding::same(10.0), accent());
     } else {
-        ui.painter().rect_filled(rect, Rounding::same(11.0), Color32::from_rgb(72, 79, 94));
-        ui.painter().rect_stroke(rect, Rounding::same(11.0), Stroke::new(1.0_f32, Color32::from_rgb(128, 135, 151)));
+        p.rect_filled(rect, Rounding::same(10.0), Color32::from_rgba_unmultiplied(255, 255, 255, 14));
+        p.rect_stroke(
+            rect,
+            Rounding::same(10.0),
+            Stroke::new(1.0_f32, Color32::from_rgb(138, 146, 162)),
+        );
     }
-    let cx = if on { rect.right() - 11.0 } else { rect.left() + 11.0 };
-    let thumb = if on { Color32::WHITE } else { Color32::from_rgb(220, 220, 220) };
-    ui.painter().circle_filled(pos2(cx, rect.center().y), 6.5, thumb);
+    let cx = if on { rect.right() - 10.0 } else { rect.left() + 10.0 };
+    let thumb = if on { Color32::WHITE } else { Color32::from_rgb(190, 196, 208) };
+    p.circle_filled(pos2(cx, rect.center().y), 5.5, thumb);
     if resp.hovered() {
         ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
     }
@@ -3356,9 +3848,9 @@ fn stat_card(ui: &mut Ui, w: f32, title: &str, value: &str, unit: &str, _accent:
     ui.allocate_ui_with_layout(vec2(w, 104.0), Layout::top_down(Align::Min), |ui| {
         ui.set_max_width(w);
         let frame = egui::Frame::none()
-            .fill(CARD)
+            .fill(card_fill())
             .stroke(Stroke::new(1.0_f32, BORDER_SOFT))
-            .rounding(Rounding::same(8.0))
+            .rounding(Rounding::same(4.0))
             .inner_margin(Margin::same(16.0));
         frame.show(ui, |ui| {
             ui.set_min_size(vec2(inner_w, 72.0));
@@ -3401,7 +3893,7 @@ fn draw_texture_rounded(
     bg: Color32,
 ) {
     // 先铺一层圆角底色（透明图标或图片圆角外不会露出脏底）
-    p.rect_filled(rect, Rounding::same(radius), CARD2);
+    p.rect_filled(rect, Rounding::same(radius), card2_fill());
     let target_aspect = rect.width() / rect.height().max(1.0);
     let img_aspect = img_w as f32 / img_h.max(1) as f32;
     let (mut u0, mut v0, mut u1, mut v1) = (0.0f32, 0.0f32, 1.0f32, 1.0f32);
@@ -3468,7 +3960,7 @@ fn draw_album_placeholder(p: &Painter, rect: Rect) {
         Stroke::new(1.0_f32, Color32::from_rgba_unmultiplied(255, 255, 255, 36)),
     );
     // 用卡片底色遮出圆角（与卡片背景一致）
-    clip_rounded_corners(p, rect, 8.0, CARD);
+    clip_rounded_corners(p, rect, 8.0, card_fill());
 }
 
 /// 用背景色多边形覆盖四角，模拟圆角裁剪
@@ -3500,7 +3992,7 @@ fn progress_bar(ui: &mut Ui, width: f32, frac: f32, threshold_frac: f32, color: 
         pos2(rect.left(), rect.center().y - 3.0),
         pos2(rect.right(), rect.center().y + 3.0),
     );
-    p.rect_filled(bar, Rounding::same(3.0), CARD2);
+    p.rect_filled(bar, Rounding::same(3.0), card2_fill());
     let fill_w = bar.width() * frac.clamp(0.0, 1.0);
     if fill_w > 1.0 {
         p.rect_filled(
@@ -3781,26 +4273,155 @@ fn range_label(r: &str) -> &'static str {
     }
 }
 
+/// 生成 Mica 壁纸材质纹理：读取当前桌面壁纸并大幅缩小/模糊，透明模式下叠加在
+/// 半透明表面之下；读取失败时使用与 Windows 11 深色 Mica 接近的冷灰蓝柔和渐变兜底。
+fn build_mica_texture(ctx: &egui::Context) -> egui::TextureHandle {
+    let (w, h) = (64usize, 40usize);
+    let mut rgba = wallpaper_small(w, h).unwrap_or_else(|| {
+        // 柔和冷灰蓝渐变 + 低饱和色晕，避免纯黑背景显得生硬
+        let mut data = vec![0u8; w * h * 4];
+        for y in 0..h {
+            for x in 0..w {
+                let u = x as f32 / (w - 1) as f32;
+                let v = y as f32 / (h - 1) as f32;
+                let mut r = 22.0 + 20.0 * u + 6.0 * v;
+                let mut g = 27.0 + 22.0 * u + 9.0 * v;
+                let mut b = 38.0 + 32.0 * u + 14.0 * v;
+                let blob = |cx: f32, cy: f32, sx: f32, sy: f32| -> f32 {
+                    let dx = (u - cx) / sx;
+                    let dy = (v - cy) / sy;
+                    (-(dx * dx + dy * dy)).exp()
+                };
+                let b1 = blob(0.22, 0.30, 0.34, 0.42);
+                let b2 = blob(0.80, 0.72, 0.42, 0.50);
+                r += b1 * 16.0 + b2 * 26.0;
+                g += b1 * 22.0 + b2 * 18.0;
+                b += b1 * 36.0 + b2 * 34.0;
+                let i = (y * w + x) * 4;
+                data[i] = r.clamp(0.0, 255.0) as u8;
+                data[i + 1] = g.clamp(0.0, 255.0) as u8;
+                data[i + 2] = b.clamp(0.0, 255.0) as u8;
+                data[i + 3] = 255;
+            }
+        }
+        data
+    });
+    box_blur_rgba(&mut rgba, w, h, 3, 2);
+    let image = egui::ColorImage::from_rgba_unmultiplied([w, h], &rgba);
+    ctx.load_texture("mica_wallpaper", image, egui::TextureOptions::LINEAR)
+}
+
+fn wallpaper_small(w: usize, h: usize) -> Option<Vec<u8>> {
+    #[cfg(target_os = "windows")]
+    let path: String = {
+        let hkcu = winreg::RegKey::predef(winreg::enums::HKEY_CURRENT_USER);
+        let key = hkcu.open_subkey("Control Panel\\Desktop").ok()?;
+        key.get_value("WallPaper").ok()?
+    };
+    #[cfg(not(target_os = "windows"))]
+    let path: String = String::new();
+    if path.trim().is_empty() || !std::path::Path::new(&path).exists() {
+        return None;
+    }
+    let img = image::open(&path).ok()?.to_rgba8();
+    let small = image::imageops::resize(
+        &img,
+        w as u32,
+        h as u32,
+        image::imageops::FilterType::Triangle,
+    );
+    Some(small.into_raw())
+}
+
+fn box_blur_rgba(data: &mut [u8], w: usize, h: usize, radius: usize, passes: usize) {
+    let mut tmp = vec![0u8; data.len()];
+    for _ in 0..passes {
+        // 横向
+        for y in 0..h {
+            for x in 0..w {
+                let (mut sr, mut sg, mut sb) = (0u32, 0u32, 0u32);
+                let mut n = 0u32;
+                let x0 = x.saturating_sub(radius);
+                let x1 = (x + radius).min(w - 1);
+                for xx in x0..=x1 {
+                    let i = (y * w + xx) * 4;
+                    sr += data[i] as u32;
+                    sg += data[i + 1] as u32;
+                    sb += data[i + 2] as u32;
+                    n += 1;
+                }
+                let i = (y * w + x) * 4;
+                tmp[i] = (sr / n) as u8;
+                tmp[i + 1] = (sg / n) as u8;
+                tmp[i + 2] = (sb / n) as u8;
+                tmp[i + 3] = 255;
+            }
+        }
+        // 纵向
+        for y in 0..h {
+            let y0 = y.saturating_sub(radius);
+            let y1 = (y + radius).min(h - 1);
+            for x in 0..w {
+                let (mut sr, mut sg, mut sb) = (0u32, 0u32, 0u32);
+                let mut n = 0u32;
+                for yy in y0..=y1 {
+                    let i = (yy * w + x) * 4;
+                    sr += tmp[i] as u32;
+                    sg += tmp[i + 1] as u32;
+                    sb += tmp[i + 2] as u32;
+                    n += 1;
+                }
+                let i = (y * w + x) * 4;
+                data[i] = (sr / n) as u8;
+                data[i + 1] = (sg / n) as u8;
+                data[i + 2] = (sb / n) as u8;
+                data[i + 3] = 255;
+            }
+        }
+    }
+}
+
 fn install_fonts(ctx: &egui::Context) {
     let mut fonts = FontDefinitions::default();
-    // 优先使用系统自带的微软雅黑（Windows 11 中文界面默认字体）
-    let candidates = [
+    // WinUI 3 字体栈：拉丁字符优先 Segoe UI Variable（Windows 11 系统字体），中文回退微软雅黑 UI
+    let mut latin_name: Option<String> = None;
+    for path in [
+        "C:\\Windows\\Fonts\\SegUIVar.ttf",
+        "C:\\Windows\\Fonts\\segoeui.ttf",
+    ] {
+        if let Ok(bytes) = std::fs::read(path) {
+            fonts
+                .font_data
+                .insert("winui_latin".to_owned(), FontData::from_owned(bytes));
+            latin_name = Some("winui_latin".to_owned());
+            break;
+        }
+    }
+    let mut cjk_name: Option<String> = None;
+    for path in [
         "C:\\Windows\\Fonts\\msyh.ttc",
         "C:\\Windows\\Fonts\\msyh.ttf",
         "C:\\Windows\\Fonts\\Deng.ttf",
         "C:\\Windows\\Fonts\\simhei.ttf",
         "C:\\Windows\\Fonts\\simsun.ttc",
-    ];
-    for path in candidates {
+    ] {
         if let Ok(bytes) = std::fs::read(path) {
             fonts.font_data.insert("cjk".to_owned(), FontData::from_owned(bytes));
-            if let Some(fam) = fonts.families.get_mut(&FontFamily::Proportional) {
-                fam.insert(0, "cjk".to_owned());
-            }
-            if let Some(fam) = fonts.families.get_mut(&FontFamily::Monospace) {
-                fam.push("cjk".to_owned());
-            }
+            cjk_name = Some("cjk".to_owned());
             break;
+        }
+    }
+    if let Some(fam) = fonts.families.get_mut(&FontFamily::Proportional) {
+        if let Some(cjk) = &cjk_name {
+            fam.insert(0, cjk.clone());
+        }
+        if let Some(latin) = &latin_name {
+            fam.insert(0, latin.clone());
+        }
+    }
+    if let Some(fam) = fonts.families.get_mut(&FontFamily::Monospace) {
+        if let Some(cjk) = &cjk_name {
+            fam.push(cjk.clone());
         }
     }
     ctx.set_fonts(fonts);
@@ -3808,8 +4429,8 @@ fn install_fonts(ctx: &egui::Context) {
 
 fn install_visuals(ctx: &egui::Context) {
     let mut v = egui::Visuals::dark();
-    v.panel_fill = BG;
-    v.window_fill = CARD;
+    v.panel_fill = background();
+    v.window_fill = card_fill();
     v.extreme_bg_color = Color32::from_rgb(24, 28, 35);
     v.faint_bg_color = Color32::from_rgb(36, 41, 50);
     v.override_text_color = Some(TEXT);
@@ -3853,6 +4474,13 @@ fn apply_accent_visuals(ctx: &egui::Context) {
         style.visuals.selection.bg_fill = alpha(a, 70);
         style.visuals.selection.stroke = Stroke::new(1.0_f32, a);
         style.visuals.hyperlink_color = a;
+        style.visuals.panel_fill = background();
+        style.visuals.window_fill = card_fill();
+        style.visuals.faint_bg_color = if transparency_on() {
+            Color32::from_rgba_unmultiplied(85, 93, 110, 110)
+        } else {
+            Color32::from_rgb(36, 41, 50)
+        };
     });
 }
 

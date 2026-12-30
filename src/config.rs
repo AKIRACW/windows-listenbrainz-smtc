@@ -102,6 +102,9 @@ pub struct Config {
     /// 界面主题强调色（`#RRGGBB`）
     #[serde(default = "default_accent_color")]
     pub accent_color: String,
+    /// Windows 11 透明效果（Mica / 亚克力半透明表面），对应系统设置「透明效果」
+    #[serde(default = "default_true")]
+    pub transparency: bool,
 }
 
 impl Default for Config {
@@ -114,6 +117,7 @@ impl Default for Config {
             username: String::new(),
             close_action: default_close_action(),
             accent_color: default_accent_color(),
+            transparency: true,
         }
     }
 }
