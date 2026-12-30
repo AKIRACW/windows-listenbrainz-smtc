@@ -1,6 +1,6 @@
 [package]
 name = "windows-listenbrainz-smtc"
-version = "0.6.3"
+version = "0.6.4"
 edition = "2021"
 description = "Windows SMTC music playback statistics + ListenBrainz scrobbler with CLI and desktop GUI"
 

@@ -692,8 +692,16 @@ impl App {
                 Color32::from_rgb(118, 118, 118),
             );
             ui.add_space(6.0);
-            // 直接在 bottom_up 布局中渲染卡片，由卡片内容决定实际高度，避免字号放大后与状态行重叠
-            self.sidebar_now_playing(ui);
+            // 在 bottom_up 布局里用独立的 top_down 子布局承载卡片：
+            // 既固定了卡片所在区域（不会盖住状态行），又保证卡片内部按“封面信息在上、进度条在下”排列
+            let card_h = 102.0;
+            ui.allocate_ui_with_layout(
+                vec2(ui.available_width(), card_h),
+                Layout::top_down(Align::Min),
+                |ui| {
+                    self.sidebar_now_playing(ui);
+                },
+            );
         });
     }
 
@@ -1812,54 +1820,52 @@ impl App {
                 _ => "— / — / —".into(),
             };
 
-            let kpi_w = ((total_w - gap * 3.0) / 4.0).max(180.0);
-            ui.horizontal(|ui| {
-                ui.spacing_mut().item_spacing.x = gap;
-                stat_card(
-                    ui,
-                    kpi_w,
-                    "总收听（全部时间）",
-                    &stats
+            // 宽窗口 4 列一行；较窄窗口（例如 1120 逻辑像素）改为 2×2，避免卡片内数值被挤压/截断
+            let kpi_cols = if total_w >= 1040.0 { 4 } else { 2 };
+            let kpi_w = (total_w - gap * (kpi_cols as f32 - 1.0)) / kpi_cols as f32;
+            let kpi_items: Vec<(String, String, &'static str)> = vec![
+                (
+                    "总收听（全部时间）".to_string(),
+                    stats
                         .total_listens
                         .map(group_thousands)
                         .unwrap_or_else(|| "-".into()),
                     "次",
-                    accent(),
-                    "听",
-                );
-                stat_card(
-                    ui,
-                    kpi_w,
-                    &format!("所选范围收听 · 日均 {:.1} 次", avg),
-                    &group_thousands(range_listens),
+                ),
+                (
+                    format!("所选范围收听 · 日均 {:.1} 次", avg),
+                    group_thousands(range_listens),
                     "次",
-                    BLUE,
-                    "范",
-                );
-                stat_card(
-                    ui,
-                    kpi_w,
-                    "累计聆听时长（按曲长）",
-                    &duration_str,
+                ),
+                (
+                    "累计聆听时长（按曲长）".to_string(),
+                    duration_str.clone(),
                     "",
-                    PURPLE,
-                    "时",
-                );
-                stat_card(
-                    ui,
-                    kpi_w,
-                    "独立艺人 / 专辑 / 曲目",
-                    &breadth,
+                ),
+                (
+                    "独立艺人 / 专辑 / 曲目".to_string(),
+                    breadth.clone(),
                     "位/张/首",
-                    AMBER,
-                    "广",
-                );
-            });
+                ),
+            ];
+            let kpi_rows = kpi_items.chunks(kpi_cols).count();
+            for (row_idx, chunk) in kpi_items.chunks(kpi_cols).enumerate() {
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = gap;
+                    for (title, value, unit) in chunk {
+                        stat_card(ui, kpi_w, title, value, unit, accent(), "");
+                    }
+                });
+                if row_idx + 1 < kpi_rows {
+                    ui.add_space(12.0);
+                }
+            }
             ui.add_space(12.0);
 
             // ---------- 收听活跃度 + 专辑拼贴 ----------
-            let act_w = ((total_w - gap) * 0.65).max(420.0);
-            let collage_w = (total_w - gap - act_w).max(260.0);
+            // 严格按可用宽度分配，不设置会导致整行溢出的最小宽度
+            let act_w = (total_w - gap) * 0.65;
+            let collage_w = total_w - gap - act_w;
             let top_h = 318.0;
             ui.horizontal_top(|ui| {
                 ui.spacing_mut().item_spacing.x = gap;
@@ -1916,7 +1922,7 @@ impl App {
             ui.add_space(12.0);
 
             // ---------- 热门艺人 / 热门专辑 / 热门曲目 ----------
-            let card_w = ((total_w - gap * 2.0) / 3.0).max(270.0);
+            let card_w = (total_w - gap * 2.0) / 3.0;
             let list_h = 390.0;
             let artist_rows: Vec<(String, String, i64)> = stats
                 .top_artists
@@ -1961,7 +1967,7 @@ impl App {
             ui.add_space(12.0);
 
             // ---------- 音乐年代分布 + 艺人来源地区 ----------
-            let half_w = ((total_w - gap) / 2.0).max(300.0);
+            let half_w = (total_w - gap) / 2.0;
             let chart_h = 318.0;
             ui.horizontal_top(|ui| {
                 ui.spacing_mut().item_spacing.x = gap;
@@ -2009,8 +2015,8 @@ impl App {
             ui.add_space(12.0);
 
             // ---------- 曲风分布 + 曲风时段分布 ----------
-            let genre_w = ((total_w - gap) * 0.36).max(290.0);
-            let genre_chart_w = (total_w - gap - genre_w).max(360.0);
+            let genre_w = (total_w - gap) * 0.36;
+            let genre_chart_w = total_w - gap - genre_w;
             let genre_h = 330.0;
             ui.horizontal_top(|ui| {
                 ui.spacing_mut().item_spacing.x = gap;
@@ -2065,7 +2071,8 @@ impl App {
                     });
                 });
                 ui.add_space(8.0);
-                lb_evolution_chart(ui, &stats.artist_evolution, total_w, 264.0);
+                // card 内部可用宽度 = total_w - 左右内边距 32，避免图表把卡片撑出可视区域
+                lb_evolution_chart(ui, &stats.artist_evolution, (total_w - 32.0).max(120.0), 264.0);
             });
             ui.add_space(16.0);
         });
@@ -2198,7 +2205,9 @@ fn lb_activity_chart(
     let n = data.len().max(1);
     let slot = plot.width() / n as f32;
     let bar_w = (slot * 0.5).clamp(4.0, 28.0);
-    let label_step = ((n as f32 * 36.0 / plot.width().max(1.0)).ceil() as usize).max(1);
+    let label_step = (((n as f32 * 48.0) / plot.width().max(1.0)).ceil() as usize).max(1);
+    // 让最后一个时间段始终带刻度，同时向前按步长等距排布，避免「12-28 12-30」这类相邻刻度重叠
+    let first_label = (n - 1) % label_step;
     for (i, (label, count)) in data.iter().enumerate() {
         let cx = plot.left() + slot * (i as f32 + 0.5);
         let h = (*count as f32 / max as f32) * (plot.height() - 16.0);
@@ -2216,7 +2225,7 @@ fn lb_activity_chart(
                 col,
             );
         }
-        if i % label_step == 0 || is_last {
+        if i % label_step == first_label {
             let short: String = label.chars().take(7).collect();
             p.text(
                 pos2(cx, rect.bottom() - 10.0),
@@ -3263,24 +3272,50 @@ fn toggle_switch(ui: &mut Ui, on: bool) -> bool {
 }
 
 fn stat_card(ui: &mut Ui, w: f32, title: &str, value: &str, unit: &str, _accent: Color32, _glyph: &str) {
+    let inner_w = (w - 32.0).max(60.0);
+    let unit_size = font_size(12.0);
+    let unit_w = if unit.is_empty() {
+        0.0
+    } else {
+        ui.painter()
+            .layout_no_wrap(unit.to_string(), FontId::proportional(unit_size), MUTED)
+            .size()
+            .x
+            + 4.0
+    };
+    let max_val_w = (inner_w - unit_w).max(24.0);
+    // 根据实际字形宽度自动收缩数值字号，避免「9 小时 57 分钟」「100 / 115 / 134」被截断成省略号
+    let mut val_size = font_size(28.0);
+    let min_val_size = 16.0;
+    while val_size > min_val_size {
+        let g = ui
+            .painter()
+            .layout_no_wrap(value.to_string(), FontId::proportional(val_size), TEXT);
+        if g.size().x <= max_val_w {
+            break;
+        }
+        val_size -= 0.5;
+    }
     ui.allocate_ui_with_layout(vec2(w, 104.0), Layout::top_down(Align::Min), |ui| {
+        ui.set_max_width(w);
         let frame = egui::Frame::none()
             .fill(CARD)
             .stroke(Stroke::new(1.0_f32, BORDER_SOFT))
             .rounding(Rounding::same(8.0))
             .inner_margin(Margin::same(16.0));
         frame.show(ui, |ui| {
-            ui.set_min_size(vec2((w - 32.0).max(60.0), 72.0));
+            ui.set_min_size(vec2(inner_w, 72.0));
+            ui.set_max_width(inner_w);
             ui.add(Label::new(RichText::new(title).size(font_size(12.0)).color(MUTED)).truncate());
             ui.add_space(8.0);
             ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 4.0;
                 ui.add(
-                    Label::new(RichText::new(value).size(font_size(28.0)).color(TEXT).strong())
+                    Label::new(RichText::new(value).size(val_size).color(TEXT).strong())
                         .truncate(),
                 );
                 if !unit.is_empty() {
-                    ui.add_space(2.0);
-                    ui.add(Label::new(RichText::new(unit).size(font_size(12.0)).color(MUTED)));
+                    ui.add(Label::new(RichText::new(unit).size(unit_size).color(MUTED)));
                 }
             });
         });
