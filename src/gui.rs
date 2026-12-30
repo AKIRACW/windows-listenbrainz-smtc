@@ -13,7 +13,7 @@ use chrono::{Datelike, Local};
 use eframe::egui::{
     self, Align, Align2, Color32, CursorIcon, FontData, FontDefinitions, FontFamily, FontId, Label,
     Layout, Margin, Painter, Pos2, Rect, RichText, Rounding, ScrollArea, Sense, Shape,
-    Stroke, Ui, Vec2,
+    Stroke, TextStyle, Ui, Vec2,
 };
 
 use crate::autostart;
@@ -72,12 +72,21 @@ fn background() -> Color32 {
     BG
 }
 
+/// 全局字号缩放：微软雅黑在相同字号下视觉偏小，整体约放大 16%（大标题约 8%）。
+fn font_size(base: f32) -> f32 {
+    if base >= 20.0 {
+        base * 1.08
+    } else {
+        base * 1.16
+    }
+}
+
 /// 页面标题区块：Windows 11 设置页风格的大标题 + 说明文字。
 fn page_heading(ui: &mut Ui, _kicker: &str, title: &str, subtitle: &str) {
     ui.vertical(|ui| {
-        ui.label(RichText::new(title).size(28.0).color(TEXT).strong());
+        ui.label(RichText::new(title).size(font_size(28.0)).color(TEXT).strong());
         ui.add_space(3.0);
-        ui.label(RichText::new(subtitle).size(13.0).color(MUTED));
+        ui.label(RichText::new(subtitle).size(font_size(13.0)).color(MUTED));
     });
 }
 
@@ -610,7 +619,7 @@ impl eframe::App for App {
                             .rounding(Rounding::same(8.0))
                             .inner_margin(Margin::symmetric(20.0, 10.0))
                             .show(ui, |ui| {
-                                ui.label(RichText::new(&msg).size(13.0).color(TEXT));
+                                ui.label(RichText::new(&msg).size(font_size(13.0)).color(TEXT));
                             });
                     });
             } else {
@@ -631,13 +640,7 @@ impl eframe::App for App {
 
 impl App {
     fn sidebar(&mut self, ui: &mut Ui) {
-        // 右侧细分隔线（Windows 11 NavigationView 风格）
-        let side_rect = ui.max_rect();
-        let sp = ui.painter().with_clip_rect(side_rect);
-        sp.line_segment(
-            [pos2(side_rect.right(), side_rect.top()), pos2(side_rect.right(), side_rect.bottom())],
-            Stroke::new(1.0_f32, Color32::from_rgb(44, 44, 44)),
-        );
+        // 侧栏与主内容依靠底色差异区分，不再额外绘制分割线
 
         // Logo + 标题
         ui.horizontal(|ui| {
@@ -646,8 +649,8 @@ impl App {
             ui.add_space(8.0);
             ui.vertical(|ui| {
                 ui.add_space(1.0);
-                ui.label(RichText::new("听歌统计").size(16.5).color(TEXT).strong());
-                ui.label(RichText::new("ListenBrainz · SMTC").size(10.0).color(MUTED));
+                ui.label(RichText::new("听歌统计").size(font_size(16.5)).color(TEXT).strong());
+                ui.label(RichText::new("ListenBrainz · SMTC").size(font_size(10.0)).color(MUTED));
             });
         });
         ui.add_space(20.0);
@@ -678,14 +681,14 @@ impl App {
                 pos2(dot.x + 10.0, rect.center().y),
                 Align2::LEFT_CENTER,
                 "正在监听 SMTC",
-                FontId::proportional(12.0),
+                FontId::proportional(font_size(12.0)),
                 Color32::from_rgb(205, 205, 205),
             );
             ui.painter().text(
                 pos2(rect.right() - 2.0, rect.center().y),
                 Align2::RIGHT_CENTER,
                 format!("v{}", env!("CARGO_PKG_VERSION")),
-                FontId::proportional(10.0),
+                FontId::proportional(font_size(10.0)),
                 Color32::from_rgb(118, 118, 118),
             );
             ui.add_space(6.0);
@@ -772,7 +775,7 @@ impl App {
                             ui.add(
                                 Label::new(
                                     RichText::new(&meta.title)
-                                        .size(12.5)
+                                        .size(font_size(12.5))
                                         .color(TEXT)
                                         .strong(),
                                 )
@@ -783,14 +786,14 @@ impl App {
                             } else {
                                 meta.artist.as_str()
                             };
-                            ui.add(Label::new(RichText::new(artist).size(10.5).color(MUTED)).truncate());
+                            ui.add(Label::new(RichText::new(artist).size(font_size(10.5)).color(MUTED)).truncate());
                             ui.add_space(2.0);
                             ui.horizontal(|ui| {
                                 let (dot, _) = ui.allocate_exact_size(vec2(8.0, 10.0), Sense::hover());
                                 ui.painter().circle_filled(dot.center(), 3.0, accent);
                                 ui.add(Label::new(
                                     RichText::new(if is_playing { "正在播放" } else { "已暂停" })
-                                        .size(9.5)
+                                        .size(font_size(9.5))
                                         .color(accent),
                                 ));
                                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
@@ -804,7 +807,7 @@ impl App {
                                     } else {
                                         util::fmt_ms(s.position_ms)
                                     };
-                                    ui.add(Label::new(RichText::new(time).size(9.0).color(MUTED)).truncate());
+                                    ui.add(Label::new(RichText::new(time).size(font_size(9.0)).color(MUTED)).truncate());
                                 });
                             });
                         });
@@ -833,11 +836,11 @@ impl App {
                         ui.add_space(8.0);
                         ui.vertical(|ui| {
                             ui.add_space(4.0);
-                            ui.add(Label::new(RichText::new("暂无播放").size(12.0).color(MUTED)).truncate());
+                            ui.add(Label::new(RichText::new("暂无播放").size(font_size(12.0)).color(MUTED)).truncate());
                             ui.add(
                                 Label::new(
                                     RichText::new("等待音乐播放")
-                                        .size(10.0)
+                                        .size(font_size(10.0))
                                         .color(Color32::from_rgb(100, 110, 128)),
                                 )
                                 .truncate(),
@@ -880,7 +883,7 @@ fn nav_item(ui: &mut Ui, page: Page, selected: bool) -> bool {
         pos2(rect.left() + 44.0, rect.center().y),
         Align2::LEFT_CENTER,
         page.label(),
-        FontId::proportional(14.0),
+        FontId::proportional(font_size(14.0)),
         color,
     );
     if resp.hovered() {
@@ -1112,11 +1115,11 @@ impl App {
                                 ui.set_min_size(vec2(chart_w - 32.0, 200.0));
                                 let total: i64 = daily.iter().map(|d| d.ms).sum();
                                 ui.horizontal(|ui| {
-                                    ui.label(RichText::new("近 7 天聆听趋势").size(15.0).color(TEXT).strong());
+                                    ui.label(RichText::new("近 7 天聆听趋势").size(font_size(15.0)).color(TEXT).strong());
                                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                                         ui.label(
                                             RichText::new(format!("总计 {}", util::fmt_ms(total)))
-                                                .size(11.5)
+                                                .size(font_size(11.5))
                                                 .color(MUTED),
                                         );
                                     });
@@ -1143,12 +1146,12 @@ impl App {
                 card(ui, |ui| {
                     ui.set_min_width(ui.available_width());
                     ui.horizontal(|ui| {
-                        ui.label(RichText::new("最近播放").size(15.0).color(TEXT).strong());
+                        ui.label(RichText::new("最近播放").size(font_size(15.0)).color(TEXT).strong());
                         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                             if ui
                                 .add(
                                     egui::Label::new(
-                                        RichText::new("查看全部 →").size(11.5).color(accent()),
+                                        RichText::new("查看全部 →").size(font_size(11.5)).color(accent()),
                                     )
                                     .sense(Sense::click()),
                                 )
@@ -1203,12 +1206,12 @@ impl App {
                 ui.add_space(30.0);
                 ui.horizontal(|ui| {
                     ui.add_space(8.0);
-                    ui.label(RichText::new("♪").size(30.0).color(MUTED));
+                    ui.label(RichText::new("♪").size(font_size(30.0)).color(MUTED));
                     ui.vertical(|ui| {
-                        ui.label(RichText::new("当前没有正在播放的音乐").size(15.0).color(MUTED));
+                        ui.label(RichText::new("当前没有正在播放的音乐").size(font_size(15.0)).color(MUTED));
                         ui.label(
                             RichText::new("在任意播放器中播放一首有元数据的歌曲即可开始统计")
-                                .size(11.5)
+                                .size(font_size(11.5))
                                 .color(Color32::from_rgb(100, 110, 128)),
                         );
                     });
@@ -1269,13 +1272,13 @@ impl App {
                         });
                     });
                     ui.add_space(6.0);
-                    ui.add(Label::new(RichText::new(&meta.title).size(21.0).color(TEXT).strong()).truncate());
+                    ui.add(Label::new(RichText::new(&meta.title).size(font_size(21.0)).color(TEXT).strong()).truncate());
                     let sub = if meta.album.is_empty() {
                         meta.artist.clone()
                     } else {
                         format!("{} · {}", meta.artist, meta.album)
                     };
-                    ui.add(Label::new(RichText::new(sub).size(12.5).color(MUTED)).truncate());
+                    ui.add(Label::new(RichText::new(sub).size(font_size(12.5)).color(MUTED)).truncate());
                     ui.add_space(10.0);
 
                     let dur = s.duration_ms.max(0);
@@ -1293,11 +1296,11 @@ impl App {
                     let bar_w = ui.available_width();
                     progress_bar(ui, bar_w, frac, thr_frac, accent());
                     ui.horizontal(|ui| {
-                        ui.label(RichText::new(util::fmt_ms(s.position_ms)).size(11.0).color(MUTED));
+                        ui.label(RichText::new(util::fmt_ms(s.position_ms)).size(font_size(11.0)).color(MUTED));
                         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                             ui.label(
                                 RichText::new(if dur > 0 { util::fmt_ms(dur) } else { "未知".into() })
-                                    .size(11.0)
+                                    .size(font_size(11.0))
                                     .color(MUTED),
                             );
                         });
@@ -1316,18 +1319,18 @@ impl App {
         card(ui, |ui| {
             ui.set_min_size(vec2(width - 32.0, 158.0));
             ui.horizontal(|ui| {
-                ui.label(RichText::new("会话统计开关").size(15.0).color(TEXT).strong());
+                ui.label(RichText::new("会话统计开关").size(font_size(15.0)).color(TEXT).strong());
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     ui.label(
                         RichText::new(format!("{} 个会话", snaps.len()))
-                            .size(11.0)
+                            .size(font_size(11.0))
                             .color(MUTED),
                     );
                 });
             });
             ui.add_space(4.0);
             if snaps.is_empty() {
-                ui.label(RichText::new("暂无 SMTC 会话").size(12.0).color(MUTED));
+                ui.label(RichText::new("暂无 SMTC 会话").size(font_size(12.0)).color(MUTED));
                 return;
             }
             for (idx, s) in snaps.iter().take(3).enumerate() {
@@ -1355,9 +1358,9 @@ impl App {
                     ui.add_space(2.0);
                     ui.vertical(|ui| {
                         ui.set_max_width((width - 32.0 - 34.0 - 46.0).max(80.0));
-                        ui.add(Label::new(RichText::new(title).size(12.5).color(TEXT)).truncate());
+                        ui.add(Label::new(RichText::new(title).size(font_size(12.5)).color(TEXT)).truncate());
                         ui.add(
-                            Label::new(RichText::new(sub).size(10.5).color(if valid_meta { MUTED } else { Color32::from_rgb(96, 105, 122) }))
+                            Label::new(RichText::new(sub).size(font_size(10.5)).color(if valid_meta { MUTED } else { Color32::from_rgb(96, 105, 122) }))
                                 .truncate(),
                         );
                     });
@@ -1386,7 +1389,7 @@ impl App {
         card(ui, |ui| {
             ui.set_min_size(vec2(width - 32.0, 200.0));
             ui.horizontal(|ui| {
-                ui.label(RichText::new("ListenBrainz 上报").size(15.0).color(TEXT).strong());
+                ui.label(RichText::new("ListenBrainz 上报").size(font_size(15.0)).color(TEXT).strong());
             });
             ui.add_space(6.0);
             ui.vertical_centered(|ui| {
@@ -1408,7 +1411,7 @@ impl App {
                         c,
                         Align2::CENTER_CENTER,
                         "!",
-                        FontId::proportional(20.0),
+                        FontId::proportional(font_size(20.0)),
                         col,
                     );
                 }
@@ -1421,34 +1424,34 @@ impl App {
                     } else {
                         "未配置 Token"
                     })
-                    .size(15.0)
+                    .size(font_size(15.0))
                     .color(TEXT)
                     .strong(),
                 );
                 ui.label(
                     RichText::new(format!("待上报队列 {} 条", self.pending_count))
-                        .size(11.5)
+                        .size(font_size(11.5))
                         .color(MUTED),
                 );
                 ui.label(
                     RichText::new(format!("今日达标入队 {} 条", self.today_scrobbled))
-                        .size(11.5)
+                        .size(font_size(11.5))
                         .color(MUTED),
                 );
                 if let Some(err) = &last_err {
                     ui.add(
-                        Label::new(RichText::new(err).size(10.0).color(RED)).truncate(),
+                        Label::new(RichText::new(err).size(font_size(10.0)).color(RED)).truncate(),
                     );
                 } else {
                     ui.label(
                         RichText::new(if has_token { "Token 已配置" } else { "请在设置中配置 Token" })
-                            .size(10.5)
+                            .size(font_size(10.5))
                             .color(Color32::from_rgb(110, 120, 138)),
                     );
                 }
                 if ui
                     .add(
-                        egui::Label::new(RichText::new("查看 ListenBrainz →").size(11.5).color(accent()))
+                        egui::Label::new(RichText::new("查看 ListenBrainz →").size(font_size(11.5)).color(accent()))
                             .sense(Sense::click()),
                     )
                     .clicked()
@@ -1486,11 +1489,21 @@ impl App {
         });
         ui.add_space(12.0);
         let history = self.history.clone();
-        ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
-            card(ui, |ui| {
-                ui.set_min_width(ui.available_width());
-                recent_table(ui, &history, true);
-            });
+        card(ui, |ui| {
+            ui.set_min_width(ui.available_width());
+            let cols = table_cols(ui, true);
+            recent_table_header(ui, &cols);
+            ui.add_space(4.0);
+            let _ = ui.separator();
+            ui.add_space(4.0);
+            let scroll_h = ui.available_height().max(120.0);
+            ScrollArea::vertical()
+                .id_source("history_rows")
+                .auto_shrink([false, false])
+                .max_height(scroll_h)
+                .show(ui, |ui| {
+                    recent_table_rows(ui, &history, &cols);
+                });
         });
     }
 
@@ -1516,14 +1529,14 @@ impl App {
                     cell(ui, 90.0, "状态", 12.0, MUTED, true);
                     cell(ui, 380.0, "当前元数据", 12.0, MUTED, true);
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        ui.label(RichText::new("统计开关").size(12.0).color(MUTED));
+                        ui.label(RichText::new("统计开关").size(font_size(12.0)).color(MUTED));
                     });
                 });
                 ui.add_space(6.0);
                 let _ = ui.separator();
                 ui.add_space(4.0);
                 if snaps.is_empty() {
-                    ui.label(RichText::new("当前没有 SMTC 会话").size(13.0).color(MUTED));
+                    ui.label(RichText::new("当前没有 SMTC 会话").size(font_size(13.0)).color(MUTED));
                 }
                 for (idx, s) in snaps.iter().enumerate() {
                     let enabled = !cfg.is_disabled(&s.key, &s.app_id, &s.app_name);
@@ -1552,7 +1565,7 @@ impl App {
                                     ui.add_space(4.0);
                                 }
                                 ui.add(
-                                    Label::new(RichText::new(&s.app_name).size(13.0).color(TEXT))
+                                    Label::new(RichText::new(&s.app_name).size(font_size(13.0)).color(TEXT))
                                         .truncate(),
                                 );
                             },
@@ -1634,7 +1647,7 @@ impl App {
                 let _ = ui.separator();
                 ui.add_space(4.0);
                 if rows.is_empty() {
-                    ui.label(RichText::new("队列为空，所有记录均已上报").size(13.0).color(MUTED));
+                    ui.label(RichText::new("队列为空，所有记录均已上报").size(font_size(13.0)).color(MUTED));
                 }
                 for r in &rows {
                     ui.horizontal(|ui| {
@@ -1693,14 +1706,14 @@ impl App {
                         }
                     }
                 }
-                ui.label(RichText::new("范围").size(12.0).color(MUTED));
+                ui.label(RichText::new("范围").size(font_size(12.0)).color(MUTED));
             });
         });
         ui.add_space(12.0);
 
         // 用户名输入行
         ui.horizontal(|ui| {
-            ui.label(RichText::new("ListenBrainz 用户名").size(12.5).color(MUTED));
+            ui.label(RichText::new("ListenBrainz 用户名").size(font_size(12.5)).color(MUTED));
             let resp = ui.add(
                 egui::TextEdit::singleline(&mut self.username_input)
                     .desired_width(220.0)
@@ -1713,13 +1726,13 @@ impl App {
                 self.persist_username();
                 self.start_lb_fetch();
             }
-            if ui.add(egui::Button::new(RichText::new("查询").size(12.0))).clicked() && !self.lb_loading {
+            if ui.add(egui::Button::new(RichText::new("查询").size(font_size(12.0)))).clicked() && !self.lb_loading {
                 self.lb_auto_loaded = true;
                 self.persist_username();
                 self.start_lb_fetch();
             }
             if self.username_input.trim().is_empty() {
-                ui.label(RichText::new("用户名会保存在设置中").size(11.0).color(Color32::from_rgb(100, 110, 128)));
+                ui.label(RichText::new("用户名会保存在设置中").size(font_size(11.0)).color(Color32::from_rgb(100, 110, 128)));
             }
         });
         ui.add_space(8.0);
@@ -1730,7 +1743,7 @@ impl App {
                 if let Some(ts) = self.lb_fetched_at {
                     ui.label(
                         RichText::new(format!("当前展示数据获取时间：{}", util::fmt_ts_local(ts)))
-                            .size(11.5)
+                            .size(font_size(11.5))
                             .color(MUTED),
                     );
                 }
@@ -1741,11 +1754,11 @@ impl App {
                     } else {
                         "正在从 ListenBrainz 获取统计数据 ..."
                     };
-                    ui.label(RichText::new(txt).size(11.5).color(MUTED));
+                    ui.label(RichText::new(txt).size(font_size(11.5)).color(MUTED));
                 } else if self.lb_error.is_some() && self.lb_stats.is_some() {
                     ui.label(
                         RichText::new("· 刷新失败，暂显示本地缓存数据")
-                            .size(11.5)
+                            .size(font_size(11.5))
                             .color(AMBER),
                     );
                 }
@@ -1757,7 +1770,7 @@ impl App {
             card(ui, |ui| {
                 ui.colored_label(AMBER, format!("获取失败: {err}"));
                 if err.contains("用户名") {
-                    ui.label(RichText::new("请在上方填写你的 ListenBrainz 用户名后点击「查询」。").size(12.0).color(MUTED));
+                    ui.label(RichText::new("请在上方填写你的 ListenBrainz 用户名后点击「查询」。").size(font_size(12.0)).color(MUTED));
                 }
             });
             ui.add_space(10.0);
@@ -1767,7 +1780,7 @@ impl App {
                 return;
             }
             card(ui, |ui| {
-                ui.label(RichText::new("填写 ListenBrainz 用户名并点击「查询」，即可查看该账号的收听统计。").size(13.0).color(MUTED));
+                ui.label(RichText::new("填写 ListenBrainz 用户名并点击「查询」，即可查看该账号的收听统计。").size(font_size(13.0)).color(MUTED));
             });
             return;
         }
@@ -1866,7 +1879,7 @@ impl App {
                     card(ui, |ui| {
                         ui.set_min_size(vec2(act_w - 32.0, top_h - 32.0));
                         ui.horizontal(|ui| {
-                            ui.label(RichText::new("收听活跃度").size(15.0).color(TEXT).strong());
+                            ui.label(RichText::new("收听活跃度").size(font_size(15.0)).color(TEXT).strong());
                             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                                 ui.label(
                                     RichText::new(format!(
@@ -1874,7 +1887,7 @@ impl App {
                                         range_label(stats.range.as_str()),
                                         stats.activity.len()
                                     ))
-                                    .size(11.0)
+                                    .size(font_size(11.0))
                                     .color(MUTED),
                                 );
                             });
@@ -1901,9 +1914,9 @@ impl App {
                     card(ui, |ui| {
                         ui.set_min_size(vec2(collage_w - 32.0, top_h - 32.0));
                         ui.horizontal(|ui| {
-                            ui.label(RichText::new("专辑拼贴").size(15.0).color(TEXT).strong());
+                            ui.label(RichText::new("专辑拼贴").size(font_size(15.0)).color(TEXT).strong());
                             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                ui.label(RichText::new("Top 6").size(11.0).color(MUTED));
+                                ui.label(RichText::new("Top 6").size(font_size(11.0)).color(MUTED));
                             });
                         });
                         ui.add_space(8.0);
@@ -1943,10 +1956,10 @@ impl App {
             card(ui, |ui| {
                 ui.set_min_width(ui.available_width());
                 ui.horizontal(|ui| {
-                    ui.label(RichText::new("收听时段热力图").size(15.0).color(TEXT).strong());
-                    ui.label(RichText::new("周一至周日 × 0–23 时（本地时间）").size(11.0).color(MUTED));
+                    ui.label(RichText::new("收听时段热力图").size(font_size(15.0)).color(TEXT).strong());
+                    ui.label(RichText::new("周一至周日 × 0–23 时（本地时间）").size(font_size(11.0)).color(MUTED));
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        ui.label(RichText::new("少 → 多").size(10.5).color(MUTED));
+                        ui.label(RichText::new("少 → 多").size(font_size(10.5)).color(MUTED));
                         let (r2, _) = ui.allocate_exact_size(vec2(12.0, 12.0), Sense::hover());
                         ui.painter().rect_filled(r2, Rounding::same(3.0), accent());
                         let (r1, _) = ui.allocate_exact_size(vec2(12.0, 12.0), Sense::hover());
@@ -1968,12 +1981,12 @@ impl App {
                     card(ui, |ui| {
                         ui.set_min_size(vec2(half_w - 32.0, chart_h - 32.0));
                         ui.horizontal(|ui| {
-                            ui.label(RichText::new("音乐年代分布").size(15.0).color(TEXT).strong());
+                            ui.label(RichText::new("音乐年代分布").size(font_size(15.0)).color(TEXT).strong());
                             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                                 if let Some((y, c)) = stats.eras.iter().max_by_key(|(_, c)| *c) {
                                     ui.label(
                                         RichText::new(format!("最常听年份：{y} 年 · {c} 次"))
-                                            .size(11.0)
+                                            .size(font_size(11.0))
                                             .color(MUTED),
                                     );
                                 }
@@ -1984,7 +1997,7 @@ impl App {
                         ui.add_space(4.0);
                         ui.label(
                             RichText::new("按歌曲发行年份汇总为年代（MusicBrainz 数据）")
-                                .size(10.5)
+                                .size(font_size(10.5))
                                 .color(Color32::from_rgb(105, 114, 132)),
                         );
                     });
@@ -1994,9 +2007,9 @@ impl App {
                     card(ui, |ui| {
                         ui.set_min_size(vec2(half_w - 32.0, chart_h - 32.0));
                         ui.horizontal(|ui| {
-                            ui.label(RichText::new("艺人来源地区").size(15.0).color(TEXT).strong());
+                            ui.label(RichText::new("艺人来源地区").size(font_size(15.0)).color(TEXT).strong());
                             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                ui.label(RichText::new("MusicBrainz 地区代码").size(11.0).color(MUTED));
+                                ui.label(RichText::new("MusicBrainz 地区代码").size(font_size(11.0)).color(MUTED));
                             });
                         });
                         ui.add_space(8.0);
@@ -2017,9 +2030,9 @@ impl App {
                     card(ui, |ui| {
                         ui.set_min_size(vec2(genre_w - 32.0, genre_h - 32.0));
                         ui.horizontal(|ui| {
-                            ui.label(RichText::new("曲风分布").size(15.0).color(TEXT).strong());
+                            ui.label(RichText::new("曲风分布").size(font_size(15.0)).color(TEXT).strong());
                             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                ui.label(RichText::new("Top 8").size(11.0).color(MUTED));
+                                ui.label(RichText::new("Top 8").size(font_size(11.0)).color(MUTED));
                             });
                         });
                         ui.add_space(8.0);
@@ -2031,9 +2044,9 @@ impl App {
                     card(ui, |ui| {
                         ui.set_min_size(vec2(genre_chart_w - 32.0, genre_h - 32.0));
                         ui.horizontal(|ui| {
-                            ui.label(RichText::new("曲风时段分布").size(15.0).color(TEXT).strong());
+                            ui.label(RichText::new("曲风时段分布").size(font_size(15.0)).color(TEXT).strong());
                             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                ui.label(RichText::new("0–23 时 × Top 曲风").size(11.0).color(MUTED));
+                                ui.label(RichText::new("0–23 时 × Top 曲风").size(font_size(11.0)).color(MUTED));
                             });
                         });
                         ui.add_space(8.0);
@@ -2053,11 +2066,11 @@ impl App {
             card(ui, |ui| {
                 ui.set_min_width(ui.available_width());
                 ui.horizontal(|ui| {
-                    ui.label(RichText::new("常听艺人演变").size(15.0).color(TEXT).strong());
+                    ui.label(RichText::new("常听艺人演变").size(font_size(15.0)).color(TEXT).strong());
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         ui.label(
                             RichText::new("所选范围内 Top 艺人的每日收听分布")
-                                .size(11.0)
+                                .size(font_size(11.0))
                                 .color(MUTED),
                         );
                     });
@@ -2077,8 +2090,8 @@ fn lb_chip(ui: &mut Ui, label: &str, value: &str, color: Color32) {
         .inner_margin(Margin::symmetric(10.0, 6.0))
         .show(ui, |ui| {
             ui.horizontal(|ui| {
-                ui.label(RichText::new(label).size(10.5).color(MUTED));
-                ui.label(RichText::new(value).size(12.0).color(color).strong());
+                ui.label(RichText::new(label).size(font_size(10.5)).color(MUTED));
+                ui.label(RichText::new(value).size(font_size(12.0)).color(color).strong());
             });
         });
 }
@@ -2095,10 +2108,10 @@ fn lb_rank_card(
         ui.set_min_width(w);
         card(ui, |ui| {
             ui.set_min_size(vec2(w - 32.0, h - 32.0));
-            ui.label(RichText::new(title).size(15.0).color(TEXT).strong());
+            ui.label(RichText::new(title).size(font_size(15.0)).color(TEXT).strong());
             ui.add_space(8.0);
             if rows.is_empty() {
-                ui.label(RichText::new(empty).size(12.0).color(MUTED));
+                ui.label(RichText::new(empty).size(font_size(12.0)).color(MUTED));
                 return;
             }
             let max_count = rows.iter().map(|r| r.2).max().unwrap_or(1).max(1);
@@ -2122,7 +2135,7 @@ fn lb_rank_row(
         let num_color = if index < 3 { accent() } else { MUTED };
         ui.allocate_ui_with_layout(vec2(20.0, 18.0), Layout::left_to_right(Align::Center), |ui| {
             ui.set_min_width(20.0);
-            ui.label(RichText::new(format!("{}", index + 1)).size(11.5).color(num_color).strong());
+            ui.label(RichText::new(format!("{}", index + 1)).size(font_size(11.5)).color(num_color).strong());
         });
         let text_w = (width - 20.0 - 64.0).max(80.0);
         if sub.is_empty() {
@@ -2132,7 +2145,7 @@ fn lb_rank_row(
             cell(ui, text_w, &t, 12.0, TEXT, false);
         }
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            ui.label(RichText::new(format!("{} 次", group_thousands(count))).size(11.0).color(MUTED));
+            ui.label(RichText::new(format!("{} 次", group_thousands(count))).size(font_size(11.0)).color(MUTED));
         });
     });
     let (rect, _) = ui.allocate_exact_size(vec2(width.max(60.0), 3.0), Sense::hover());
@@ -2166,7 +2179,7 @@ fn lb_activity_chart(
             rect.center(),
             Align2::CENTER_CENTER,
             "该范围内暂无收听活跃度数据",
-            FontId::proportional(12.0),
+            FontId::proportional(font_size(12.0)),
             MUTED,
         );
         return;
@@ -2220,7 +2233,7 @@ fn lb_activity_chart(
                 pos2(cx, rect.bottom() - 10.0),
                 Align2::CENTER_CENTER,
                 short,
-                FontId::proportional(10.0),
+                FontId::proportional(font_size(10.0)),
                 MUTED,
             );
         }
@@ -2230,7 +2243,7 @@ fn lb_activity_chart(
                     pos2(cx, top - 4.0),
                     Align2::CENTER_BOTTOM,
                     group_thousands(*count),
-                    FontId::proportional(10.5),
+                    FontId::proportional(font_size(10.5)),
                     TEXT,
                 );
             }
@@ -2240,7 +2253,7 @@ fn lb_activity_chart(
 
 fn lb_album_collage(ui: &mut Ui, albums: &[crate::listenbrainz::LbAlbum], width: f32) {
     if albums.is_empty() {
-        ui.label(RichText::new("该范围内暂无专辑数据").size(12.0).color(MUTED));
+        ui.label(RichText::new("该范围内暂无专辑数据").size(font_size(12.0)).color(MUTED));
         return;
     }
     let gap = 8.0;
@@ -2292,7 +2305,7 @@ fn lb_album_collage(ui: &mut Ui, albums: &[crate::listenbrainz::LbAlbum], width:
                         rect.center(),
                         Align2::CENTER_CENTER,
                         ch,
-                        FontId::proportional(28.0),
+                        FontId::proportional(font_size(28.0)),
                         Color32::from_rgba_unmultiplied(255, 255, 255, 210),
                     );
                     p.rect_stroke(
@@ -2309,12 +2322,12 @@ fn lb_album_collage(ui: &mut Ui, albums: &[crate::listenbrainz::LbAlbum], width:
                     ));
                     ui.add_space(3.0);
                     ui.add(
-                        Label::new(RichText::new(&a.name).size(10.5).color(TEXT)).truncate(),
+                        Label::new(RichText::new(&a.name).size(font_size(10.5)).color(TEXT)).truncate(),
                     );
                     ui.add(
                         Label::new(
                             RichText::new(if a.artist.is_empty() { "—" } else { &a.artist })
-                                .size(9.5)
+                                .size(font_size(9.5))
                                 .color(MUTED),
                         )
                         .truncate(),
@@ -2328,7 +2341,7 @@ fn lb_album_collage(ui: &mut Ui, albums: &[crate::listenbrainz::LbAlbum], width:
 
 fn lb_daily_heatmap(ui: &mut Ui, rows: &[Vec<i64>]) {
     if rows.len() != 7 || rows.iter().any(|r| r.len() != 24) {
-        ui.label(RichText::new("该范围暂无每日时段分布数据").size(12.0).color(MUTED));
+        ui.label(RichText::new("该范围暂无每日时段分布数据").size(font_size(12.0)).color(MUTED));
         return;
     }
     let max = rows.iter().flatten().copied().max().unwrap_or(0).max(1);
@@ -2349,7 +2362,7 @@ fn lb_daily_heatmap(ui: &mut Ui, rows: &[Vec<i64>]) {
                 [label_w, cell_h],
                 Label::new(
                     RichText::new(if r == 0 { "日均" } else { days[r - 1] })
-                        .size(10.5)
+                        .size(font_size(10.5))
                         .color(MUTED),
                 ),
             );
@@ -2382,7 +2395,7 @@ fn lb_daily_heatmap(ui: &mut Ui, rows: &[Vec<i64>]) {
         for h in 0..24 {
             ui.allocate_ui_with_layout(vec2(cell_w, 14.0), Layout::left_to_right(Align::Center), |ui| {
                 if h % 2 == 0 {
-                    ui.label(RichText::new(format!("{h}")).size(9.5).color(MUTED));
+                    ui.label(RichText::new(format!("{h}")).size(font_size(9.5)).color(MUTED));
                 }
             });
         }
@@ -2403,11 +2416,11 @@ fn lb_daily_heatmap(ui: &mut Ui, rows: &[Vec<i64>]) {
                 "最活跃时段：{} · {:02}:00（{} 次）",
                 days[best.0], best.1, best.2
             ))
-            .size(11.0)
+            .size(font_size(11.0))
             .color(MUTED),
         );
     } else {
-        ui.label(RichText::new("该范围暂无按小时分布数据").size(11.0).color(MUTED));
+        ui.label(RichText::new("该范围暂无按小时分布数据").size(font_size(11.0)).color(MUTED));
     }
 }
 
@@ -2424,7 +2437,7 @@ fn lb_decade_chart(ui: &mut Ui, eras: &[(i64, i64)], width: f32, height: f32) {
             rect.center(),
             Align2::CENTER_CENTER,
             "该范围暂无年代分布数据",
-            FontId::proportional(12.0),
+            FontId::proportional(font_size(12.0)),
             MUTED,
         );
         return;
@@ -2459,7 +2472,7 @@ fn lb_decade_chart(ui: &mut Ui, eras: &[(i64, i64)], width: f32, height: f32) {
             pos2(cx, rect.bottom() - 12.0),
             Align2::CENTER_CENTER,
             format!("{decade}s"),
-            FontId::proportional(10.5),
+            FontId::proportional(font_size(10.5)),
             MUTED,
         );
         if *count > 0 {
@@ -2467,7 +2480,7 @@ fn lb_decade_chart(ui: &mut Ui, eras: &[(i64, i64)], width: f32, height: f32) {
                 pos2(cx, top - 4.0),
                 Align2::CENTER_BOTTOM,
                 format!("{count}"),
-                FontId::proportional(10.5),
+                FontId::proportional(font_size(10.5)),
                 TEXT,
             );
         }
@@ -2476,7 +2489,7 @@ fn lb_decade_chart(ui: &mut Ui, eras: &[(i64, i64)], width: f32, height: f32) {
 
 fn lb_country_bars(ui: &mut Ui, countries: &[crate::listenbrainz::LbCountry], width: f32) {
     if countries.is_empty() {
-        ui.label(RichText::new("该范围暂无艺人来源地区数据").size(12.0).color(MUTED));
+        ui.label(RichText::new("该范围暂无艺人来源地区数据").size(font_size(12.0)).color(MUTED));
         return;
     }
     let max = countries
@@ -2503,14 +2516,14 @@ fn lb_country_bars(ui: &mut Ui, countries: &[crate::listenbrainz::LbCountry], wi
             pos2(rect.left(), rect.center().y),
             Align2::LEFT_CENTER,
             &label,
-            FontId::proportional(12.0),
+            FontId::proportional(font_size(12.0)),
             TEXT,
         );
         p.text(
             pos2(rect.right(), rect.center().y),
             Align2::RIGHT_CENTER,
             format!("{} 次 · {} 位艺人", group_thousands(c.listen_count), c.artist_count),
-            FontId::proportional(11.0),
+            FontId::proportional(font_size(11.0)),
             MUTED,
         );
         resp.on_hover_text(format!("{}：{}", label, artists));
@@ -2532,7 +2545,7 @@ fn lb_genre_bars(ui: &mut Ui, genres: &[(String, i64)], width: f32) {
     if genres.is_empty() {
         ui.label(
             RichText::new("该范围暂无曲风数据（ListenBrainz 曲风统计由曲目标签生成，部分账号或范围可能为空）")
-                .size(12.0)
+                .size(font_size(12.0))
                 .color(MUTED),
         );
         return;
@@ -2546,14 +2559,14 @@ fn lb_genre_bars(ui: &mut Ui, genres: &[(String, i64)], width: f32) {
             pos2(rect.left(), rect.center().y),
             Align2::LEFT_CENTER,
             genre,
-            FontId::proportional(12.0),
+            FontId::proportional(font_size(12.0)),
             TEXT,
         );
         p.text(
             pos2(rect.right(), rect.center().y),
             Align2::RIGHT_CENTER,
             format!("{} 次", group_thousands(*count)),
-            FontId::proportional(11.0),
+            FontId::proportional(font_size(11.0)),
             MUTED,
         );
         resp.on_hover_text(format!("{genre}：{count} 次"));
@@ -2596,7 +2609,7 @@ fn lb_genre_hours_chart(
             rect.center(),
             Align2::CENTER_CENTER,
             "该范围暂无曲风时段分布数据",
-            FontId::proportional(12.0),
+            FontId::proportional(font_size(12.0)),
             MUTED,
         );
         return;
@@ -2662,7 +2675,7 @@ fn lb_genre_hours_chart(
                 pos2(cx, plot.bottom() + 9.0),
                 Align2::CENTER_CENTER,
                 format!("{h}"),
-                FontId::proportional(9.5),
+                FontId::proportional(font_size(9.5)),
                 MUTED,
             );
         }
@@ -2671,7 +2684,7 @@ fn lb_genre_hours_chart(
         pos2(plot.right(), plot.bottom() + 20.0),
         Align2::RIGHT_CENTER,
         "时",
-        FontId::proportional(9.5),
+        FontId::proportional(font_size(9.5)),
         MUTED,
     );
     // 图例（最多两行，每行 4 项）
@@ -2693,7 +2706,7 @@ fn lb_genre_hours_chart(
             pos2(x + 12.0, y),
             Align2::LEFT_CENTER,
             short,
-            FontId::proportional(10.0),
+            FontId::proportional(font_size(10.0)),
             MUTED,
         );
     }
@@ -2711,7 +2724,7 @@ fn lb_evolution_chart(
             rect.center(),
             Align2::CENTER_CENTER,
             "该范围暂无艺人演变数据",
-            FontId::proportional(12.0),
+            FontId::proportional(font_size(12.0)),
             MUTED,
         );
         return;
@@ -2793,7 +2806,7 @@ fn lb_evolution_chart(
                 pos2(cx, plot.bottom() + 9.0),
                 Align2::CENTER_CENTER,
                 axis_label,
-                FontId::proportional(9.5),
+                FontId::proportional(font_size(9.5)),
                 MUTED,
             );
         }
@@ -2806,7 +2819,7 @@ fn lb_evolution_chart(
         } else {
             "时间单元（通常为日）"
         },
-        FontId::proportional(9.5),
+        FontId::proportional(font_size(9.5)),
         MUTED,
     );
     let legend_y1 = rect.bottom() - 16.0;
@@ -2827,7 +2840,7 @@ fn lb_evolution_chart(
             pos2(x + 12.0, y),
             Align2::LEFT_CENTER,
             short,
-            FontId::proportional(10.0),
+            FontId::proportional(font_size(10.0)),
             MUTED,
         );
     }
@@ -2898,12 +2911,12 @@ impl App {
             ui.allocate_ui_with_layout(vec2(w, 250.0), Layout::top_down(Align::Min), |ui| {
                 card(ui, |ui| {
                     ui.set_min_width(w - 32.0);
-                    ui.label(RichText::new("ListenBrainz").size(15.0).color(TEXT).strong());
+                    ui.label(RichText::new("ListenBrainz").size(font_size(15.0)).color(TEXT).strong());
                     ui.add_space(10.0);
 
                     // Token 状态
                     ui.horizontal(|ui| {
-                        ui.add_sized([110.0, 20.0], Label::new(RichText::new("User Token").size(12.5).color(MUTED)));
+                        ui.add_sized([110.0, 20.0], Label::new(RichText::new("User Token").size(font_size(12.5)).color(MUTED)));
                         if cfg.token.is_empty() {
                             badge(ui, "未配置", AMBER, Color32::from_rgba_unmultiplied(251, 191, 36, 24));
                         } else {
@@ -2912,7 +2925,7 @@ impl App {
                     });
                     ui.add_space(6.0);
                     ui.horizontal(|ui| {
-                        ui.add_sized([110.0, 20.0], Label::new(RichText::new("设置新 Token").size(12.5).color(MUTED)));
+                        ui.add_sized([110.0, 20.0], Label::new(RichText::new("设置新 Token").size(font_size(12.5)).color(MUTED)));
                         ui.add(
                             egui::TextEdit::singleline(&mut self.token_input)
                                 .password(true)
@@ -2924,7 +2937,7 @@ impl App {
                         );
                         let btn_text = if self.token_checking { "校验中..." } else { "校验并保存" };
                         if ui
-                            .add_enabled(!self.token_checking, egui::Button::new(RichText::new(btn_text).size(12.5)))
+                            .add_enabled(!self.token_checking, egui::Button::new(RichText::new(btn_text).size(font_size(12.5))))
                             .clicked()
                         {
                             self.start_token_check();
@@ -2934,14 +2947,14 @@ impl App {
                         ui.add_space(4.0);
                         ui.horizontal(|ui| {
                             ui.add_space(110.0);
-                            ui.add(Label::new(RichText::new(msg).size(11.5).color(*col)).truncate());
+                            ui.add(Label::new(RichText::new(msg).size(font_size(11.5)).color(*col)).truncate());
                         });
                     }
                     ui.add_space(12.0);
 
                     // 用户名
                     ui.horizontal(|ui| {
-                        ui.add_sized([110.0, 20.0], Label::new(RichText::new("用户名").size(12.5).color(MUTED)));
+                        ui.add_sized([110.0, 20.0], Label::new(RichText::new("用户名").size(font_size(12.5)).color(MUTED)));
                         ui.add(
                             egui::TextEdit::singleline(&mut self.username_input)
                                 .desired_width(220.0)
@@ -2956,7 +2969,7 @@ impl App {
                         ui.add_space(110.0);
                         ui.label(
                             RichText::new("Token 仅保存在本机 config.toml，不会上传到其他服务")
-                                .size(11.0)
+                                .size(font_size(11.0))
                                 .color(Color32::from_rgb(105, 114, 132)),
                         );
                     });
@@ -2968,23 +2981,23 @@ impl App {
             ui.allocate_ui_with_layout(vec2(w, 210.0), Layout::top_down(Align::Min), |ui| {
                 card(ui, |ui| {
                     ui.set_min_width(w - 32.0);
-                    ui.label(RichText::new("上报规则").size(15.0).color(TEXT).strong());
+                    ui.label(RichText::new("上报规则").size(font_size(15.0)).color(TEXT).strong());
                     ui.add_space(10.0);
                     ui.horizontal(|ui| {
-                        ui.add_sized([110.0, 20.0], Label::new(RichText::new("正在播放").size(12.5).color(MUTED)));
+                        ui.add_sized([110.0, 20.0], Label::new(RichText::new("正在播放").size(font_size(12.5)).color(MUTED)));
                         if toggle_switch(ui, self.playing_now) {
                             self.playing_now = !self.playing_now;
                         }
                         ui.add_space(8.0);
                         ui.label(
                             RichText::new("曲目开始时向 ListenBrainz 发送 playing_now")
-                                .size(11.5)
+                                .size(font_size(11.5))
                                 .color(MUTED),
                         );
                     });
                     ui.add_space(12.0);
                     ui.horizontal(|ui| {
-                        ui.add_sized([110.0, 20.0], Label::new(RichText::new("记录门槛").size(12.5).color(MUTED)));
+                        ui.add_sized([110.0, 20.0], Label::new(RichText::new("记录门槛").size(font_size(12.5)).color(MUTED)));
                         ui.style_mut().spacing.slider_width = 220.0;
                         ui.add(
                             egui::Slider::new(&mut self.threshold_percent, 1.0..=100.0)
@@ -2994,7 +3007,7 @@ impl App {
                         ui.add_space(8.0);
                         ui.label(
                             RichText::new("门槛 = min(曲长 × 百分比, 4 分钟)")
-                                .size(11.5)
+                                .size(font_size(11.5))
                                 .color(MUTED),
                         );
                     });
@@ -3003,7 +3016,7 @@ impl App {
                         ui.add_space(110.0);
                         let save_btn = ui.add(
                             egui::Button::new(
-                                RichText::new("保存设置").size(13.0).color(on_accent()).strong(),
+                                RichText::new("保存设置").size(font_size(13.0)).color(on_accent()).strong(),
                             )
                             .fill(accent()),
                         );
@@ -3023,16 +3036,16 @@ impl App {
             ui.allocate_ui_with_layout(vec2(w, 190.0), Layout::top_down(Align::Min), |ui| {
                 card(ui, |ui| {
                     ui.set_min_width(w - 32.0);
-                    ui.label(RichText::new("主题色").size(15.0).color(TEXT).strong());
+                    ui.label(RichText::new("主题色").size(font_size(15.0)).color(TEXT).strong());
                     ui.add_space(4.0);
                     ui.label(
                         RichText::new("自定义界面强调色，实时应用到按钮、开关、导航高亮与统计图表")
-                            .size(11.0)
+                            .size(font_size(11.0))
                             .color(MUTED),
                     );
                     ui.add_space(10.0);
                     ui.horizontal(|ui| {
-                        ui.add_sized([110.0, 20.0], Label::new(RichText::new("预设配色").size(12.5).color(MUTED)));
+                        ui.add_sized([110.0, 20.0], Label::new(RichText::new("预设配色").size(font_size(12.5)).color(MUTED)));
                         let mut clicked: Option<[u8; 3]> = None;
                         for (name, rgb) in THEME_PRESETS {
                             let selected = self.accent_edit == rgb;
@@ -3057,11 +3070,11 @@ impl App {
                     });
                     ui.add_space(12.0);
                     ui.horizontal(|ui| {
-                        ui.add_sized([110.0, 20.0], Label::new(RichText::new("自定义").size(12.5).color(MUTED)));
+                        ui.add_sized([110.0, 20.0], Label::new(RichText::new("自定义").size(font_size(12.5)).color(MUTED)));
                         let mut edit = self.accent_edit;
                         let mut changed = false;
                         for (label, idx) in [("R", 0usize), ("G", 1), ("B", 2)] {
-                            ui.label(RichText::new(label).size(11.5).color(MUTED));
+                            ui.label(RichText::new(label).size(font_size(11.5)).color(MUTED));
                             ui.style_mut().spacing.slider_width = 86.0;
                             if ui
                                 .add(egui::Slider::new(&mut edit[idx], 0..=255).show_value(true))
@@ -3074,7 +3087,7 @@ impl App {
                         let col = Color32::from_rgb(edit[0], edit[1], edit[2]);
                         let (sw, _) = ui.allocate_exact_size(vec2(26.0, 26.0), Sense::hover());
                         ui.painter().rect_filled(sw, Rounding::same(7.0), col);
-                        ui.label(RichText::new(config::rgb_to_hex(edit)).size(12.0).color(TEXT));
+                        ui.label(RichText::new(config::rgb_to_hex(edit)).size(font_size(12.0)).color(TEXT));
                         if changed {
                             self.accent_edit = edit;
                             set_accent(col);
@@ -3082,7 +3095,7 @@ impl App {
                         if ui
                             .add(
                                 egui::Button::new(
-                                    RichText::new("保存自定义颜色").size(12.5).color(on_accent()).strong(),
+                                    RichText::new("保存自定义颜色").size(font_size(12.5)).color(on_accent()).strong(),
                                 )
                                 .fill(accent()),
                             )
@@ -3099,11 +3112,11 @@ impl App {
             ui.allocate_ui_with_layout(vec2(w, 170.0), Layout::top_down(Align::Min), |ui| {
                 card(ui, |ui| {
                     ui.set_min_width(w - 32.0);
-                    ui.label(RichText::new("窗口与启动").size(15.0).color(TEXT).strong());
+                    ui.label(RichText::new("窗口与启动").size(font_size(15.0)).color(TEXT).strong());
                     ui.add_space(10.0);
 
                     ui.horizontal(|ui| {
-                        ui.add_sized([110.0, 20.0], Label::new(RichText::new("关闭窗口时").size(12.5).color(MUTED)));
+                        ui.add_sized([110.0, 20.0], Label::new(RichText::new("关闭窗口时").size(font_size(12.5)).color(MUTED)));
                         let close_to_tray = cfg.close_to_tray();
                         if pill(ui, "最小化到托盘", close_to_tray) && !close_to_tray {
                             let mut new_cfg = self.shared.config();
@@ -3118,13 +3131,13 @@ impl App {
                         ui.add_space(8.0);
                         ui.label(
                             RichText::new("最小化到托盘后继续后台统计，可从托盘菜单恢复或退出")
-                                .size(11.5)
+                                .size(font_size(11.5))
                                 .color(MUTED),
                         );
                     });
                     ui.add_space(10.0);
                     ui.horizontal(|ui| {
-                        ui.add_sized([110.0, 20.0], Label::new(RichText::new("开机自启").size(12.5).color(MUTED)));
+                        ui.add_sized([110.0, 20.0], Label::new(RichText::new("开机自启").size(font_size(12.5)).color(MUTED)));
                         if toggle_switch(ui, self.autostart_enabled) {
                             let target = !self.autostart_enabled;
                             match autostart::set_enabled(target) {
@@ -3142,13 +3155,13 @@ impl App {
                         ui.add_space(8.0);
                         ui.label(
                             RichText::new("登录 Windows 后自动启动本程序（写入当前用户启动项）")
-                                .size(11.5)
+                                .size(font_size(11.5))
                                 .color(MUTED),
                         );
                     });
                     if let Some(err) = &self.tray_error {
                         ui.add_space(6.0);
-                        ui.label(RichText::new(err).size(11.0).color(AMBER));
+                        ui.label(RichText::new(err).size(font_size(11.0)).color(AMBER));
                     }
                 });
             });
@@ -3158,7 +3171,7 @@ impl App {
             ui.allocate_ui_with_layout(vec2(w, 170.0), Layout::top_down(Align::Min), |ui| {
                 card(ui, |ui| {
                     ui.set_min_width(w - 32.0);
-                    ui.label(RichText::new("数据与日志").size(15.0).color(TEXT).strong());
+                    ui.label(RichText::new("数据与日志").size(font_size(15.0)).color(TEXT).strong());
                     ui.add_space(8.0);
                     for (k, p) in [
                         ("配置文件", config::config_path()),
@@ -3166,8 +3179,8 @@ impl App {
                         ("运行日志", config::log_path()),
                     ] {
                         ui.horizontal(|ui| {
-                            ui.add_sized([150.0, 18.0], Label::new(RichText::new(k).size(12.0).color(MUTED)));
-                            ui.label(RichText::new(p.display().to_string()).size(12.0).color(TEXT));
+                            ui.add_sized([150.0, 18.0], Label::new(RichText::new(k).size(font_size(12.0)).color(MUTED)));
+                            ui.label(RichText::new(p.display().to_string()).size(font_size(12.0)).color(TEXT));
                         });
                     }
                     ui.add_space(8.0);
@@ -3176,7 +3189,7 @@ impl App {
                             "windows-listenbrainz-smtc v{} · 数据均保存在项目目录中",
                             env!("CARGO_PKG_VERSION")
                         ))
-                        .size(11.0)
+                        .size(font_size(11.0))
                         .color(Color32::from_rgb(105, 114, 132)),
                     );
                 });
@@ -3201,7 +3214,7 @@ fn card<R>(ui: &mut Ui, add: impl FnOnce(&mut Ui) -> R) -> R {
 fn badge(ui: &mut Ui, text: &str, fg: Color32, bg: Color32) {
     let galley = ui
         .painter()
-        .layout_no_wrap(text.to_string(), FontId::proportional(10.5), fg);
+        .layout_no_wrap(text.to_string(), FontId::proportional(font_size(10.5)), fg);
     let size = vec2(galley.size().x + 12.0, galley.size().y + 5.0);
     let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
     ui.painter().rect_filled(rect, Rounding::same(4.0), bg);
@@ -3212,7 +3225,7 @@ fn pill(ui: &mut Ui, text: &str, active: bool) -> bool {
     let fg = if active { accent() } else { MUTED };
     let galley = ui
         .painter()
-        .layout_no_wrap(text.to_string(), FontId::proportional(12.5), fg);
+        .layout_no_wrap(text.to_string(), FontId::proportional(font_size(12.5)), fg);
     let size = vec2(galley.size().x + 24.0, 30.0);
     let (rect, resp) = ui.allocate_exact_size(size, Sense::click());
     let p = ui.painter();
@@ -3263,16 +3276,16 @@ fn stat_card(ui: &mut Ui, w: f32, title: &str, value: &str, unit: &str, _accent:
             .inner_margin(Margin::same(16.0));
         frame.show(ui, |ui| {
             ui.set_min_size(vec2((w - 32.0).max(60.0), 72.0));
-            ui.add(Label::new(RichText::new(title).size(12.0).color(MUTED)).truncate());
+            ui.add(Label::new(RichText::new(title).size(font_size(12.0)).color(MUTED)).truncate());
             ui.add_space(8.0);
             ui.horizontal(|ui| {
                 ui.add(
-                    Label::new(RichText::new(value).size(28.0).color(TEXT).strong())
+                    Label::new(RichText::new(value).size(font_size(28.0)).color(TEXT).strong())
                         .truncate(),
                 );
                 if !unit.is_empty() {
                     ui.add_space(2.0);
-                    ui.add(Label::new(RichText::new(unit).size(12.0).color(MUTED)));
+                    ui.add(Label::new(RichText::new(unit).size(font_size(12.0)).color(MUTED)));
                 }
             });
         });
@@ -3280,10 +3293,10 @@ fn stat_card(ui: &mut Ui, w: f32, title: &str, value: &str, unit: &str, _accent:
 }
 
 fn cell(ui: &mut Ui, width: f32, text: &str, size: f32, color: Color32, strong: bool) {
-    ui.allocate_ui_with_layout(vec2(width, 22.0), Layout::left_to_right(Align::Center), |ui| {
+    ui.allocate_ui_with_layout(vec2(width, 24.0), Layout::left_to_right(Align::Center), |ui| {
         ui.set_min_width(width);
         ui.set_max_width(width);
-        let mut rt = RichText::new(text).size(size).color(color);
+        let mut rt = RichText::new(text).size(font_size(size)).color(color);
         if strong {
             rt = rt.strong();
         }
@@ -3339,7 +3352,7 @@ fn draw_app_letter_icon(p: &Painter, rect: Rect, name: &str) {
     let (fg, bg) = palette[(hash as usize) % palette.len()];
     p.rect_filled(rect, Rounding::same(8.0), bg);
     let ch = name.chars().find(|c| c.is_alphanumeric()).unwrap_or('♪').to_uppercase().to_string();
-    p.text(rect.center(), Align2::CENTER_CENTER, ch, FontId::proportional(13.0), fg);
+    p.text(rect.center(), Align2::CENTER_CENTER, ch, FontId::proportional(font_size(13.0)), fg);
 }
 
 fn draw_album_placeholder(p: &Painter, rect: Rect) {
@@ -3419,7 +3432,7 @@ fn progress_bar(ui: &mut Ui, width: f32, frac: f32, threshold_frac: f32, color: 
             pos2(x, bar.bottom() + 4.0),
             Align2::CENTER_TOP,
             "门槛",
-            FontId::proportional(10.0),
+            FontId::proportional(font_size(10.0)),
             MUTED,
         );
     }
@@ -3466,7 +3479,7 @@ fn trend_chart(ui: &mut Ui, daily: &[DayBar], width: f32, height: f32) {
             pos2(cx, rect.bottom() - 8.0),
             Align2::CENTER_CENTER,
             &d.label,
-            FontId::proportional(10.5),
+            FontId::proportional(font_size(10.5)),
             MUTED,
         );
         points.push(pos2(cx, top));
@@ -3475,7 +3488,7 @@ fn trend_chart(ui: &mut Ui, daily: &[DayBar], width: f32, height: f32) {
                 pos2(cx, top - 3.0),
                 Align2::CENTER_BOTTOM,
                 util::fmt_ms(d.ms),
-                FontId::proportional(10.5),
+                FontId::proportional(font_size(10.5)),
                 TEXT,
             );
         }
@@ -3488,60 +3501,97 @@ fn trend_chart(ui: &mut Ui, daily: &[DayBar], width: f32, height: f32) {
     }
 }
 
-fn recent_table(ui: &mut Ui, rows: &[RecentPlay], wide: bool) {
+#[derive(Clone, Copy)]
+struct TableCols {
+    show_wide: bool,
+    w_time: f32,
+    w_track: f32,
+    w_album: f32,
+    w_src: f32,
+    w_dur: f32,
+    w_state: f32,
+}
+
+fn table_cols(ui: &Ui, wide: bool) -> TableCols {
     let avail = ui.available_width();
     let spacing = ui.spacing().item_spacing.x;
     let usable = (avail - spacing * 5.0).max(300.0);
     let show_wide = wide && usable >= 860.0;
-    let (w_time, w_track, w_album, w_src, w_dur, w_state) = if show_wide {
-        let time = 142.0;
+    if show_wide {
+        let time = 160.0;
         let src = 150.0;
-        let dur = 104.0;
-        let state = 66.0;
+        let dur = 110.0;
+        let state = 72.0;
         let rest = (usable - time - src - dur - state).max(240.0);
         let track = rest * 0.54;
         let album = rest - track;
-        (time, track, album, src, dur, state)
-    } else {
-        let time = 74.0;
-        let src = 92.0;
-        let dur = 82.0;
-        let state = 60.0;
-        let track = (usable - time - src - dur - state).max(120.0);
-        (time, track, 0.0, src, dur, state)
-    };
-    ui.horizontal(|ui| {
-        cell(ui, w_time, "时间", 11.0, MUTED, false);
-        cell(ui, w_track, "曲目", 11.0, MUTED, false);
-        if show_wide {
-            cell(ui, w_album, "专辑", 11.0, MUTED, false);
+        TableCols {
+            show_wide,
+            w_time: time,
+            w_track: track,
+            w_album: album,
+            w_src: src,
+            w_dur: dur,
+            w_state: state,
         }
-        cell(ui, w_src, "来源", 11.0, MUTED, false);
-        cell(ui, w_dur, "收听/门槛", 11.0, MUTED, false);
-        right_cell(ui, w_state, "状态", 11.0, MUTED);
+    } else {
+        let time = 82.0;
+        let src = 100.0;
+        let dur = 90.0;
+        let state = 68.0;
+        let track = (usable - time - src - dur - state).max(120.0);
+        TableCols {
+            show_wide,
+            w_time: time,
+            w_track: track,
+            w_album: 0.0,
+            w_src: src,
+            w_dur: dur,
+            w_state: state,
+        }
+    }
+}
+
+fn recent_table_header(ui: &mut Ui, cols: &TableCols) {
+    ui.horizontal(|ui| {
+        cell(ui, cols.w_time, "时间", 11.0, MUTED, false);
+        cell(ui, cols.w_track, "曲目", 11.0, MUTED, false);
+        if cols.show_wide {
+            cell(ui, cols.w_album, "专辑", 11.0, MUTED, false);
+        }
+        cell(ui, cols.w_src, "来源", 11.0, MUTED, false);
+        cell(ui, cols.w_dur, "收听/门槛", 11.0, MUTED, false);
+        right_cell(ui, cols.w_state, "状态", 11.0, MUTED);
     });
-    ui.add_space(4.0);
-    let _ = ui.separator();
-    ui.add_space(4.0);
+}
+
+fn recent_table_rows(ui: &mut Ui, rows: &[RecentPlay], cols: &TableCols) {
     if rows.is_empty() {
-        ui.label(RichText::new("暂无播放记录").size(12.5).color(MUTED));
+        ui.label(RichText::new("暂无播放记录").size(font_size(12.5)).color(MUTED));
         return;
     }
     for r in rows {
         ui.horizontal(|ui| {
             let time = util::fmt_ts_local(r.started_at);
             let short_time = time.chars().skip(11).collect::<String>(); // HH:MM:SS
-            let t = if show_wide { time.clone() } else { short_time };
-            cell(ui, w_time, &t, 11.5, MUTED, false);
+            let t = if cols.show_wide { time.clone() } else { short_time };
+            cell(ui, cols.w_time, &t, 11.5, MUTED, false);
             let track = format!("{} - {}", r.artist, r.title);
-            cell(ui, w_track, &track, 12.5, TEXT, false);
-            if show_wide {
-                cell(ui, w_album, if r.album.is_empty() { "-" } else { &r.album }, 11.5, MUTED, false);
+            cell(ui, cols.w_track, &track, 12.5, TEXT, false);
+            if cols.show_wide {
+                cell(
+                    ui,
+                    cols.w_album,
+                    if r.album.is_empty() { "-" } else { &r.album },
+                    11.5,
+                    MUTED,
+                    false,
+                );
             }
             let src = short_app(&r.app_name);
-            cell(ui, w_src, &src, 11.5, MUTED, false);
+            cell(ui, cols.w_src, &src, 11.5, MUTED, false);
             let dur = format!("{}/{}", util::fmt_ms(r.listened_ms), util::fmt_ms(r.threshold_ms));
-            cell(ui, w_dur, &dur, 11.5, MUTED, false);
+            cell(ui, cols.w_dur, &dur, 11.5, MUTED, false);
             let state = r.status_label();
             let col = match state {
                 "已完成" | "已上报" => accent(),
@@ -3549,12 +3599,31 @@ fn recent_table(ui: &mut Ui, rows: &[RecentPlay], wide: bool) {
                 "进行中" => BLUE,
                 _ => MUTED,
             };
-            ui.allocate_ui_with_layout(vec2(w_state, 22.0), Layout::right_to_left(Align::Center), |ui| {
-                badge(ui, state, col, Color32::from_rgba_unmultiplied(col.r(), col.g(), col.b(), 26));
-            });
+            ui.allocate_ui_with_layout(
+                vec2(cols.w_state, 24.0),
+                Layout::right_to_left(Align::Center),
+                |ui| {
+                    badge(
+                        ui,
+                        state,
+                        col,
+                        Color32::from_rgba_unmultiplied(col.r(), col.g(), col.b(), 26),
+                    );
+                },
+            );
         });
         ui.add_space(7.0);
     }
+}
+
+/// 总览页内嵌的简洁表格（表头 + 行一起渲染）；播放记录页使用固定表头 + 独立滚动区域。
+fn recent_table(ui: &mut Ui, rows: &[RecentPlay], wide: bool) {
+    let cols = table_cols(ui, wide);
+    recent_table_header(ui, &cols);
+    ui.add_space(4.0);
+    let _ = ui.separator();
+    ui.add_space(4.0);
+    recent_table_rows(ui, rows, &cols);
 }
 
 /// 把过长的 AUMID 风格应用名缩短为易读形式
@@ -3569,10 +3638,10 @@ fn short_app(name: &str) -> String {
 }
 
 fn right_cell(ui: &mut Ui, width: f32, text: &str, size: f32, color: Color32) {
-    ui.allocate_ui_with_layout(vec2(width, 22.0), Layout::right_to_left(Align::Center), |ui| {
+    ui.allocate_ui_with_layout(vec2(width, 24.0), Layout::right_to_left(Align::Center), |ui| {
         ui.set_min_width(width);
         ui.set_max_width(width);
-        ui.add(Label::new(RichText::new(text).size(size).color(color)).truncate());
+        ui.add(Label::new(RichText::new(text).size(font_size(size)).color(color)).truncate());
     });
 }
 
@@ -3627,9 +3696,11 @@ fn range_label(r: &str) -> &'static str {
 
 fn install_fonts(ctx: &egui::Context) {
     let mut fonts = FontDefinitions::default();
+    // 优先使用系统自带的微软雅黑（Windows 11 中文界面默认字体）
     let candidates = [
-        "C:\\Windows\\Fonts\\Deng.ttf",
         "C:\\Windows\\Fonts\\msyh.ttc",
+        "C:\\Windows\\Fonts\\msyh.ttf",
+        "C:\\Windows\\Fonts\\Deng.ttf",
         "C:\\Windows\\Fonts\\simhei.ttf",
         "C:\\Windows\\Fonts\\simsun.ttc",
     ];
@@ -3677,6 +3748,16 @@ fn install_visuals(ctx: &egui::Context) {
     v.selection.bg_fill = alpha(accent(), 70);
     v.selection.stroke = Stroke::new(1.0_f32, accent());
     ctx.set_visuals(v);
+    // 同步放大 egui 默认控件文字样式（按钮、输入框、滑块等未单独指定字号的部分）
+    ctx.style_mut(|style| {
+        style.text_styles.insert(TextStyle::Body, FontId::proportional(font_size(13.5)));
+        style.text_styles.insert(TextStyle::Button, FontId::proportional(font_size(13.0)));
+        style.text_styles.insert(TextStyle::Small, FontId::proportional(font_size(11.0)));
+        style.text_styles.insert(TextStyle::Monospace, FontId::monospace(font_size(12.5)));
+        style.text_styles.insert(TextStyle::Heading, FontId::proportional(font_size(20.0)));
+        style.spacing.interact_size.y = 24.0;
+        style.spacing.button_padding = vec2(10.0, 5.0);
+    });
 }
 
 fn apply_accent_visuals(ctx: &egui::Context) {
@@ -3970,5 +4051,22 @@ fn build_app_icon() -> egui::IconData {
         rgba,
         width: size,
         height: size,
+    }
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn msyh_font_loads_and_lays_out() {
+        let ctx = egui::Context::default();
+        install_fonts(&ctx);
+        let mut input = egui::RawInput::default();
+        input.screen_rect = Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(800.0, 600.0)));
+        let _ = ctx.run(input, |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                ui.label(RichText::new("听歌统计 ListenBrainz").size(font_size(28.0)));
+            });
+        });
     }
 }
