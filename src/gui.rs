@@ -25,18 +25,17 @@ use crate::stats::{self, DayBar, Range, RecentPlay, Summary};
 use crate::store::{self, Db, OutboxDetail};
 use crate::util;
 
-// ---------------- 配色 ----------------
-const BG: Color32 = Color32::from_rgb(8, 9, 13);
-const SIDEBAR: Color32 = Color32::from_rgb(11, 12, 18);
-const CARD: Color32 = Color32::from_rgb(19, 21, 29);
-const CARD_HOVER: Color32 = Color32::from_rgb(28, 31, 42);
-const CARD2: Color32 = Color32::from_rgb(32, 35, 47);
-const BORDER: Color32 = Color32::from_rgb(37, 40, 53);
-const TEXT: Color32 = Color32::from_rgb(240, 242, 247);
-const MUTED: Color32 = Color32::from_rgb(148, 156, 174);
-const BLUE: Color32 = Color32::from_rgb(96, 165, 250);
-const PURPLE: Color32 = Color32::from_rgb(167, 139, 250);
-const AMBER: Color32 = Color32::from_rgb(251, 191, 36);
+// ---------------- 配色（Windows 11 Fluent 深色中性色板） ----------------
+const BG: Color32 = Color32::from_rgb(32, 32, 32);
+const SIDEBAR: Color32 = Color32::from_rgb(26, 26, 26);
+const CARD: Color32 = Color32::from_rgb(43, 43, 43);
+const CARD2: Color32 = Color32::from_rgb(58, 58, 58);
+const BORDER_SOFT: Color32 = Color32::from_rgb(49, 49, 49);
+const TEXT: Color32 = Color32::from_rgb(255, 255, 255);
+const MUTED: Color32 = Color32::from_rgb(166, 166, 166);
+const BLUE: Color32 = Color32::from_rgb(110, 170, 250);
+const PURPLE: Color32 = Color32::from_rgb(180, 150, 250);
+const AMBER: Color32 = Color32::from_rgb(250, 200, 90);
 const RED: Color32 = Color32::from_rgb(248, 113, 113);
 
 /// 当前主题强调色（0xRRGGBB），由设置页实时修改。
@@ -52,7 +51,7 @@ fn set_accent(c: Color32) {
     THEME_RGB.store(v, Ordering::Relaxed);
 }
 
-/// 根据强调色亮度选择按钮/胶囊上的前景色，保证可读性。
+/// 根据强调色亮度选择实心按钮上的前景色，保证可读性。
 fn on_accent() -> Color32 {
     let c = accent();
     let luma = 299 * c.r() as u32 + 587 * c.g() as u32 + 114 * c.b() as u32;
@@ -67,75 +66,28 @@ fn alpha(c: Color32, a: u8) -> Color32 {
     Color32::from_rgba_unmultiplied(c.r(), c.g(), c.b(), a)
 }
 
-/// 柔和的径向氛围光：用中心不透明、边缘透明的三角扇 Mesh 做平滑渐变，避免同心圆色带。
-fn paint_radial_glow(p: &Painter, center: Pos2, radius: f32, color: Color32, strength: u8) {
-    if radius <= 1.0 || strength == 0 {
-        return;
-    }
-    let n = 40u32;
-    let mut mesh = egui::epaint::Mesh::default();
-    mesh.colored_vertex(center, alpha(color, strength));
-    for i in 0..n {
-        let ang = i as f32 / n as f32 * std::f32::consts::TAU;
-        let pos = center + vec2(ang.cos(), ang.sin()) * radius;
-        mesh.colored_vertex(pos, alpha(color, 0));
-    }
-    for i in 0..n {
-        let a = 1 + i;
-        let b = 1 + (i + 1) % n;
-        mesh.add_triangle(0, a, b);
-    }
-    p.add(Shape::mesh(mesh));
-}
-
-/// 主内容区背景：深空黑底 + 主题色/紫蓝氛围光晕 + 细颗粒亮度顶边。
+/// 主内容区背景：Windows 11 深色模式的低对比中性渐变（无彩色光晕）。
 fn paint_backdrop(ui: &Ui) {
     let rect = ui.max_rect();
     let p = ui.painter().with_clip_rect(rect);
-    p.rect_filled(rect, Rounding::ZERO, BG);
-    paint_radial_glow(
-        &p,
-        pos2(rect.right() - 70.0, rect.top() + 40.0),
-        560.0,
-        accent(),
-        7,
-    );
-    paint_radial_glow(
-        &p,
-        pos2(rect.left() + 90.0, rect.bottom() - 10.0),
-        460.0,
-        PURPLE,
-        5,
-    );
-    // 顶部一条很淡的渐变高光线，增加窗口层次感
-    let line_rect = Rect::from_min_size(rect.min, vec2(rect.width(), 1.0));
+    let top = Color32::from_rgb(35, 35, 35);
+    let bottom = Color32::from_rgb(26, 26, 26);
     let mut mesh = egui::epaint::Mesh::default();
-    let clear = alpha(accent(), 0);
-    let mid = alpha(accent(), 55);
-    mesh.colored_vertex(pos2(line_rect.left(), line_rect.top()), clear);
-    mesh.colored_vertex(pos2(line_rect.left() + line_rect.width() * 0.45, line_rect.top()), mid);
-    mesh.colored_vertex(pos2(line_rect.right(), line_rect.top()), clear);
+    mesh.colored_vertex(pos2(rect.left(), rect.top()), top);
+    mesh.colored_vertex(pos2(rect.right(), rect.top()), top);
+    mesh.colored_vertex(pos2(rect.right(), rect.bottom()), bottom);
+    mesh.colored_vertex(pos2(rect.left(), rect.bottom()), bottom);
     mesh.add_triangle(0, 1, 2);
+    mesh.add_triangle(0, 2, 3);
     p.add(Shape::mesh(mesh));
 }
 
-/// 页面标题区块：小号英文 eyebrow + 中文主标题 + 说明文字。
-fn page_heading(ui: &mut Ui, kicker: &str, title: &str, subtitle: &str) {
+/// 页面标题区块：Windows 11 设置页风格的大标题 + 说明文字。
+fn page_heading(ui: &mut Ui, _kicker: &str, title: &str, subtitle: &str) {
     ui.vertical(|ui| {
-        ui.horizontal(|ui| {
-            let (bar, _) = ui.allocate_exact_size(vec2(14.0, 2.0), Sense::hover());
-            ui.painter().rect_filled(bar, Rounding::same(1.0), accent());
-            ui.add_space(1.0);
-            ui.label(
-                RichText::new(kicker)
-                    .size(9.5)
-                    .color(alpha(accent(), 230))
-                    .strong(),
-            );
-        });
-        ui.add_space(2.0);
-        ui.label(RichText::new(title).size(27.0).color(TEXT).strong());
-        ui.label(RichText::new(subtitle).size(12.0).color(MUTED));
+        ui.label(RichText::new(title).size(28.0).color(TEXT).strong());
+        ui.add_space(3.0);
+        ui.label(RichText::new(subtitle).size(13.0).color(MUTED));
     });
 }
 
@@ -620,11 +572,11 @@ impl eframe::App for App {
         // 侧边栏
         egui::SidePanel::left("sidebar")
             .resizable(false)
-            .exact_width(220.0)
+            .exact_width(228.0)
             .frame(
                 egui::Frame::none()
                     .fill(SIDEBAR)
-                    .inner_margin(Margin::symmetric(14.0, 18.0)),
+                    .inner_margin(Margin::symmetric(12.0, 16.0)),
             )
             .show(ctx, |ui| self.sidebar(ui));
 
@@ -637,7 +589,7 @@ impl eframe::App for App {
             .frame(
                 egui::Frame::none()
                     .fill(BG)
-                    .inner_margin(Margin::symmetric(24.0, 20.0)),
+                    .inner_margin(Margin::symmetric(28.0, 22.0)),
             )
             .show(ctx, |ui| {
                 paint_backdrop(ui);
@@ -664,16 +616,12 @@ impl eframe::App for App {
                     .anchor(Align2::CENTER_BOTTOM, vec2(0.0, -24.0))
                     .show(ctx, |ui| {
                         egui::Frame::none()
-                            .fill(Color32::from_rgb(24, 27, 37))
-                            .stroke(Stroke::new(1.0_f32, alpha(accent(), 80)))
-                            .rounding(Rounding::same(20.0))
+                            .fill(Color32::from_rgb(43, 43, 43))
+                            .stroke(Stroke::new(1.0_f32, Color32::from_rgb(78, 78, 78)))
+                            .rounding(Rounding::same(8.0))
                             .inner_margin(Margin::symmetric(20.0, 10.0))
                             .show(ui, |ui| {
-                                ui.horizontal(|ui| {
-                                    let (dot, _) = ui.allocate_exact_size(vec2(8.0, 8.0), Sense::hover());
-                                    ui.painter().circle_filled(dot.center(), 3.0, accent());
-                                    ui.label(RichText::new(&msg).size(13.0).color(TEXT));
-                                });
+                                ui.label(RichText::new(&msg).size(13.0).color(TEXT));
                             });
                     });
             } else {
@@ -694,98 +642,70 @@ impl eframe::App for App {
 
 impl App {
     fn sidebar(&mut self, ui: &mut Ui) {
-        // 侧栏氛围光与右侧分隔线
+        // 右侧细分隔线（Windows 11 NavigationView 风格）
         let side_rect = ui.max_rect();
         let sp = ui.painter().with_clip_rect(side_rect);
-        paint_radial_glow(
-            &sp,
-            pos2(side_rect.left() + 10.0, side_rect.top() + 10.0),
-            380.0,
-            accent(),
-            6,
-        );
         sp.line_segment(
             [pos2(side_rect.right(), side_rect.top()), pos2(side_rect.right(), side_rect.bottom())],
-            Stroke::new(1.0_f32, Color32::from_rgba_unmultiplied(255, 255, 255, 14)),
+            Stroke::new(1.0_f32, Color32::from_rgb(44, 44, 44)),
         );
 
         // Logo + 标题
         ui.horizontal(|ui| {
-            let (rect, _) = ui.allocate_exact_size(vec2(40.0, 40.0), Sense::hover());
+            let (rect, _) = ui.allocate_exact_size(vec2(36.0, 36.0), Sense::hover());
             draw_logo(ui.painter(), rect);
-            ui.add_space(6.0);
+            ui.add_space(8.0);
             ui.vertical(|ui| {
                 ui.add_space(1.0);
-                ui.label(RichText::new("听歌统计").size(18.5).color(TEXT).strong());
+                ui.label(RichText::new("听歌统计").size(16.5).color(TEXT).strong());
                 ui.label(RichText::new("ListenBrainz · SMTC").size(10.0).color(MUTED));
             });
         });
-        ui.add_space(22.0);
+        ui.add_space(20.0);
 
-        // 导航分组（参考 CTA.gallery 的侧栏分组与胶囊高亮）
-        for (idx, (section, pages)) in [
-            ("播放与上报", &[Page::Overview, Page::History, Page::Sessions, Page::Outbox][..]),
-            ("数据洞察", &[Page::ListenBrainz][..]),
-            ("系统", &[Page::Settings][..]),
-        ]
-        .iter()
-        .enumerate()
-        {
-            if idx > 0 {
-                ui.add_space(12.0);
-            }
-            ui.horizontal(|ui| {
-                ui.add_space(6.0);
-                ui.label(RichText::new(*section).size(9.5).color(Color32::from_rgb(94, 103, 122)));
-            });
-            ui.add_space(4.0);
-            for page in pages.iter().copied() {
-                let selected = self.page == page;
-                if nav_item(ui, page, selected) {
-                    self.page = page;
-                    if page == Page::ListenBrainz {
-                        self.maybe_auto_load_lb();
-                    }
+        // 导航：平面列表 + 左侧主题色短指示条（WinUI NavigationView）
+        let top_pages = [Page::Overview, Page::History, Page::Sessions, Page::Outbox, Page::ListenBrainz];
+        for page in top_pages {
+            let selected = self.page == page;
+            if nav_item(ui, page, selected) {
+                self.page = page;
+                if page == Page::ListenBrainz {
+                    self.maybe_auto_load_lb();
                 }
             }
         }
+        ui.add_space(10.0);
+        let selected = self.page == Page::Settings;
+        if nav_item(ui, Page::Settings, selected) {
+            self.page = Page::Settings;
+        }
 
-        // 底部状态
+        // 底部状态区
         ui.with_layout(Layout::bottom_up(Align::Min), |ui| {
-            let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 38.0), Sense::hover());
-            ui.painter().rect_filled(rect, Rounding::same(13.0), CARD);
-            ui.painter().rect_stroke(rect, Rounding::same(13.0), Stroke::new(1.0_f32, BORDER));
-            let dot = pos2(rect.left() + 16.0, rect.center().y);
-            let pulse = (ui.input(|i| i.time).sin() as f32) * 0.5 + 0.5;
-            ui.painter().circle_filled(
-                dot,
-                5.0 + pulse * 1.5,
-                Color32::from_rgba_unmultiplied(accent().r(), accent().g(), accent().b(), (50.0 + pulse * 60.0) as u8),
-            );
+            let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 30.0), Sense::hover());
+            let dot = pos2(rect.left() + 8.0, rect.center().y);
             ui.painter().circle_filled(dot, 3.5, accent());
             ui.painter().text(
-                pos2(dot.x + 12.0, rect.center().y),
+                pos2(dot.x + 10.0, rect.center().y),
                 Align2::LEFT_CENTER,
                 "正在监听 SMTC",
                 FontId::proportional(12.0),
-                Color32::from_rgb(206, 212, 224),
+                Color32::from_rgb(205, 205, 205),
             );
             ui.painter().text(
-                pos2(rect.right() - 14.0, rect.center().y),
+                pos2(rect.right() - 2.0, rect.center().y),
                 Align2::RIGHT_CENTER,
-                "LIVE",
-                FontId::proportional(9.0),
-                alpha(accent(), 220),
+                format!("v{}", env!("CARGO_PKG_VERSION")),
+                FontId::proportional(10.0),
+                Color32::from_rgb(118, 118, 118),
             );
-            ui.add_space(4.0);
-            ui.label(RichText::new(format!("v{}", env!("CARGO_PKG_VERSION"))).size(10.0).color(Color32::from_rgb(75, 84, 100)));
-            ui.add_space(10.0);
+            ui.add_space(6.0);
             let has_track = self
                 .shared
                 .snapshots()
                 .iter()
                 .any(|s| s.meta.as_ref().map(|m| m.is_valid()).unwrap_or(false));
-            let card_h = if has_track { 84.0 } else { 64.0 };
+            let card_h = if has_track { 82.0 } else { 62.0 };
             ui.allocate_ui_with_layout(
                 vec2(ui.available_width(), card_h),
                 Layout::top_down(Align::Min),
@@ -809,9 +729,10 @@ impl App {
 
         let frame_resp = egui::Frame::none()
             .fill(CARD)
-            .stroke(Stroke::new(1.0_f32, BORDER))
-            .rounding(Rounding::same(12.0))
-            .inner_margin(Margin::same(10.0))
+            .stroke(Stroke::new(1.0_f32, BORDER_SOFT))
+            .rounding(Rounding::same(8.0))
+            .inner_margin(Margin::same(10.0));
+        let frame_resp = frame_resp
             .show(ui, |ui| {
                 ui.set_width(content_w);
                 if let Some(s) = &current {
@@ -947,44 +868,32 @@ impl App {
 }
 
 fn nav_item(ui: &mut Ui, page: Page, selected: bool) -> bool {
-    let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 42.0), Sense::click());
+    let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 40.0), Sense::click());
     let p = ui.painter();
     if selected {
-        // 主题色胶囊 + 柔光外圈 + 左侧指示条
-        p.rect_filled(rect.expand(2.0), Rounding::same(14.0), alpha(accent(), 24));
-        p.rect_filled(rect, Rounding::same(12.0), alpha(accent(), 38));
-        p.rect_stroke(rect, Rounding::same(12.0), Stroke::new(1.0_f32, alpha(accent(), 82)));
+        // WinUI NavigationView：中性选中底色 + 左侧主题色短指示条
+        p.rect_filled(rect, Rounding::same(4.0), CARD);
         let bar = Rect::from_min_size(
-            pos2(rect.left(), rect.center().y - 9.0),
-            vec2(3.0, 18.0),
+            pos2(rect.left() + 1.0, rect.center().y - 8.0),
+            vec2(3.0, 16.0),
         );
-        p.rect_filled(bar, Rounding::same(2.0), accent());
+        p.rect_filled(bar, Rounding::same(1.5), accent());
     } else if resp.hovered() {
-        p.rect_filled(rect, Rounding::same(12.0), Color32::from_rgba_unmultiplied(255, 255, 255, 8));
+        p.rect_filled(rect, Rounding::same(4.0), Color32::from_rgba_unmultiplied(255, 255, 255, 9));
     }
-    // 统一线性图标底座（参考 Neat Icons 的等距圆角图标格）
-    let icon_tile = Rect::from_center_size(
-        pos2(rect.left() + 25.0, rect.center().y),
-        vec2(28.0, 28.0),
+    let color = if selected { TEXT } else { Color32::from_rgb(196, 196, 196) };
+    let icon_rect = Rect::from_center_size(
+        pos2(rect.left() + 24.0, rect.center().y),
+        vec2(16.0, 16.0),
     );
-    if selected {
-        p.rect_filled(icon_tile, Rounding::same(9.0), alpha(accent(), 32));
-    } else if resp.hovered() {
-        p.rect_filled(icon_tile, Rounding::same(9.0), Color32::from_rgba_unmultiplied(255, 255, 255, 8));
-    }
-    let color = if selected { accent() } else { Color32::from_rgb(142, 151, 170) };
-    let icon_rect = Rect::from_center_size(icon_tile.center(), vec2(17.0, 17.0));
     draw_nav_icon(p, icon_rect, page, color);
     p.text(
-        pos2(rect.left() + 48.0, rect.center().y),
+        pos2(rect.left() + 44.0, rect.center().y),
         Align2::LEFT_CENTER,
         page.label(),
         FontId::proportional(14.0),
-        if selected { TEXT } else { Color32::from_rgb(178, 185, 200) },
+        color,
     );
-    if selected {
-        p.circle_filled(pos2(rect.right() - 14.0, rect.center().y), 2.5, accent());
-    }
     if resp.hovered() {
         ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
     }
@@ -1348,7 +1257,7 @@ impl App {
                             tex.id(),
                             img.width,
                             img.height,
-                            12.0,
+                            8.0,
                             CARD,
                         );
                         drew_cover = true;
@@ -3293,8 +3202,8 @@ impl App {
 fn card<R>(ui: &mut Ui, add: impl FnOnce(&mut Ui) -> R) -> R {
     egui::Frame::none()
         .fill(CARD)
-        .stroke(Stroke::new(1.0_f32, Color32::from_rgb(39, 43, 57)))
-        .rounding(Rounding::same(16.0))
+        .stroke(Stroke::new(1.0_f32, BORDER_SOFT))
+        .rounding(Rounding::same(8.0))
         .inner_margin(Margin::same(16.0))
         .show(ui, add)
         .inner
@@ -3303,36 +3212,35 @@ fn card<R>(ui: &mut Ui, add: impl FnOnce(&mut Ui) -> R) -> R {
 fn badge(ui: &mut Ui, text: &str, fg: Color32, bg: Color32) {
     let galley = ui
         .painter()
-        .layout_no_wrap(text.to_string(), FontId::proportional(11.0), fg);
-    let size = vec2(galley.size().x + 14.0, galley.size().y + 6.0);
+        .layout_no_wrap(text.to_string(), FontId::proportional(10.5), fg);
+    let size = vec2(galley.size().x + 12.0, galley.size().y + 5.0);
     let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
-    ui.painter().rect_filled(rect, Rounding::same(9.0), bg);
+    ui.painter().rect_filled(rect, Rounding::same(4.0), bg);
     ui.painter().galley(rect.center() - galley.size() / 2.0, galley, fg);
 }
 
 fn pill(ui: &mut Ui, text: &str, active: bool) -> bool {
-    let fg = if active { on_accent() } else { MUTED };
+    let fg = if active { accent() } else { MUTED };
     let galley = ui
         .painter()
         .layout_no_wrap(text.to_string(), FontId::proportional(12.5), fg);
-    let size = vec2(galley.size().x + 26.0, 30.0);
+    let size = vec2(galley.size().x + 24.0, 30.0);
     let (rect, resp) = ui.allocate_exact_size(size, Sense::click());
     let p = ui.painter();
     if active {
-        // 主题色胶囊 + 外发光，提升选中态的层次感（参考 Modulify / Motionin 的 pill 筛选）
-        p.rect_filled(rect.expand(2.0), Rounding::same(17.0), alpha(accent(), 34));
-        p.rect_filled(rect, Rounding::same(15.0), accent());
-        p.rect_stroke(rect, Rounding::same(15.0), Stroke::new(1.0_f32, Color32::from_rgba_unmultiplied(255, 255, 255, 36)));
+        // WinUI subtle button 选中态：浅主题色底 + 细描边，避免大块实心胶囊
+        p.rect_filled(rect, Rounding::same(4.0), alpha(accent(), 28));
+        p.rect_stroke(rect, Rounding::same(4.0), Stroke::new(1.0_f32, alpha(accent(), 150)));
     } else {
         let fill = if resp.hovered() {
-            Color32::from_rgba_unmultiplied(255, 255, 255, 14)
+            Color32::from_rgba_unmultiplied(255, 255, 255, 12)
         } else {
-            Color32::from_rgba_unmultiplied(255, 255, 255, 7)
+            Color32::from_rgb(43, 43, 43)
         };
-        p.rect_filled(rect, Rounding::same(15.0), fill);
-        p.rect_stroke(rect, Rounding::same(15.0), Stroke::new(1.0_f32, Color32::from_rgba_unmultiplied(255, 255, 255, 20)));
+        p.rect_filled(rect, Rounding::same(4.0), fill);
+        p.rect_stroke(rect, Rounding::same(4.0), Stroke::new(1.0_f32, Color32::from_rgb(68, 68, 68)));
     }
-    let text_color = if active { on_accent() } else if resp.hovered() { TEXT } else { MUTED };
+    let text_color = if active { accent() } else if resp.hovered() { TEXT } else { Color32::from_rgb(196, 196, 196) };
     p.galley(rect.center() - galley.size() / 2.0, galley, text_color);
     if resp.hovered() {
         ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
@@ -3341,62 +3249,44 @@ fn pill(ui: &mut Ui, text: &str, active: bool) -> bool {
 }
 
 fn toggle_switch(ui: &mut Ui, on: bool) -> bool {
-    let (rect, resp) = ui.allocate_exact_size(vec2(38.0, 21.0), Sense::click());
-    let bg = if on { accent() } else { Color32::from_rgb(52, 60, 74) };
-    ui.painter().rect_filled(rect, Rounding::same(10.5), bg);
-    let cx = if on { rect.right() - 10.5 } else { rect.left() + 10.5 };
-    ui.painter().circle_filled(pos2(cx, rect.center().y), 7.5, Color32::WHITE);
+    let (rect, resp) = ui.allocate_exact_size(vec2(40.0, 22.0), Sense::click());
+    if on {
+        ui.painter().rect_filled(rect, Rounding::same(11.0), accent());
+    } else {
+        ui.painter().rect_filled(rect, Rounding::same(11.0), Color32::from_rgb(70, 70, 70));
+        ui.painter().rect_stroke(rect, Rounding::same(11.0), Stroke::new(1.0_f32, Color32::from_rgb(120, 120, 120)));
+    }
+    let cx = if on { rect.right() - 11.0 } else { rect.left() + 11.0 };
+    let thumb = if on { Color32::WHITE } else { Color32::from_rgb(220, 220, 220) };
+    ui.painter().circle_filled(pos2(cx, rect.center().y), 6.5, thumb);
     if resp.hovered() {
         ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
     }
     resp.clicked()
 }
 
-fn stat_card(ui: &mut Ui, w: f32, title: &str, value: &str, unit: &str, accent: Color32, glyph: &str) {
-    ui.allocate_ui_with_layout(vec2(w, 112.0), Layout::top_down(Align::Min), |ui| {
+fn stat_card(ui: &mut Ui, w: f32, title: &str, value: &str, unit: &str, _accent: Color32, _glyph: &str) {
+    ui.allocate_ui_with_layout(vec2(w, 104.0), Layout::top_down(Align::Min), |ui| {
         let frame = egui::Frame::none()
             .fill(CARD)
-            .stroke(Stroke::new(1.0_f32, Color32::from_rgb(40, 44, 59)))
-            .rounding(Rounding::same(16.0))
+            .stroke(Stroke::new(1.0_f32, BORDER_SOFT))
+            .rounding(Rounding::same(8.0))
             .inner_margin(Margin::same(16.0));
-        let resp = frame.show(ui, |ui| {
-            ui.set_min_size(vec2((w - 32.0).max(60.0), 80.0));
-            ui.horizontal(|ui| {
-                let (r, _) = ui.allocate_exact_size(vec2(30.0, 30.0), Sense::hover());
-                ui.painter().rect_filled(r, Rounding::same(9.0), alpha(accent, 34));
-                ui.painter().rect_stroke(r, Rounding::same(9.0), Stroke::new(1.0_f32, alpha(accent, 68)));
-                ui.painter().text(
-                    r.center(),
-                    Align2::CENTER_CENTER,
-                    glyph,
-                    FontId::proportional(12.5),
-                    accent,
-                );
-                ui.add_space(4.0);
-                ui.add(Label::new(RichText::new(title).size(11.5).color(MUTED)).truncate());
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    let (dot, _) = ui.allocate_exact_size(vec2(10.0, 10.0), Sense::hover());
-                    ui.painter().circle_filled(dot.center(), 2.5, accent);
-                });
-            });
-            ui.add_space(9.0);
+        frame.show(ui, |ui| {
+            ui.set_min_size(vec2((w - 32.0).max(60.0), 72.0));
+            ui.add(Label::new(RichText::new(title).size(12.0).color(MUTED)).truncate());
+            ui.add_space(8.0);
             ui.horizontal(|ui| {
                 ui.add(
-                    Label::new(RichText::new(value).size(25.0).color(TEXT).strong())
+                    Label::new(RichText::new(value).size(28.0).color(TEXT).strong())
                         .truncate(),
                 );
                 if !unit.is_empty() {
-                    ui.add(Label::new(RichText::new(unit).size(11.5).color(MUTED)));
+                    ui.add_space(2.0);
+                    ui.add(Label::new(RichText::new(unit).size(12.0).color(MUTED)));
                 }
             });
         });
-        // 卡片底部极淡的主题色进度线装饰
-        let r = resp.response.rect;
-        let line = Rect::from_min_size(
-            pos2(r.left() + 16.0, r.bottom() - 8.0),
-            vec2((r.width() - 32.0) * 0.32, 2.0),
-        );
-        ui.painter().rect_filled(line, Rounding::same(1.0), alpha(accent, 90));
     });
 }
 
@@ -3485,11 +3375,11 @@ fn draw_album_placeholder(p: &Painter, rect: Rect) {
     p.circle_filled(c, rect.width() * 0.11, Color32::from_rgba_unmultiplied(255, 255, 255, 110));
     p.rect_stroke(
         rect,
-        Rounding::same(12.0),
+        Rounding::same(8.0),
         Stroke::new(1.0_f32, Color32::from_rgba_unmultiplied(255, 255, 255, 36)),
     );
     // 用卡片底色遮出圆角（与卡片背景一致）
-    clip_rounded_corners(p, rect, 12.0, CARD);
+    clip_rounded_corners(p, rect, 8.0, CARD);
 }
 
 /// 用背景色多边形覆盖四角，模拟圆角裁剪
@@ -3773,28 +3663,28 @@ fn install_visuals(ctx: &egui::Context) {
     let mut v = egui::Visuals::dark();
     v.panel_fill = BG;
     v.window_fill = CARD;
-    v.extreme_bg_color = Color32::from_rgb(16, 19, 25);
-    v.faint_bg_color = CARD;
+    v.extreme_bg_color = Color32::from_rgb(28, 28, 28);
+    v.faint_bg_color = Color32::from_rgb(38, 38, 38);
     v.override_text_color = Some(TEXT);
-    v.widgets.noninteractive.bg_stroke = Stroke::new(1.0_f32, BORDER);
-    v.widgets.noninteractive.rounding = Rounding::same(8.0);
+    v.widgets.noninteractive.bg_stroke = Stroke::new(1.0_f32, BORDER_SOFT);
+    v.widgets.noninteractive.rounding = Rounding::same(4.0);
     for w in [
         &mut v.widgets.inactive,
         &mut v.widgets.hovered,
         &mut v.widgets.active,
         &mut v.widgets.open,
     ] {
-        w.rounding = Rounding::same(8.0);
-        w.bg_stroke = Stroke::new(1.0_f32, BORDER);
+        w.rounding = Rounding::same(4.0);
+        w.bg_stroke = Stroke::new(1.0_f32, Color32::from_rgb(72, 72, 72));
     }
-    v.widgets.inactive.bg_fill = CARD2;
-    v.widgets.inactive.weak_bg_fill = CARD2;
+    v.widgets.inactive.bg_fill = Color32::from_rgb(50, 50, 50);
+    v.widgets.inactive.weak_bg_fill = Color32::from_rgb(50, 50, 50);
     v.widgets.inactive.fg_stroke = Stroke::new(1.0_f32, TEXT);
-    v.widgets.hovered.bg_fill = CARD_HOVER;
-    v.widgets.hovered.weak_bg_fill = CARD_HOVER;
-    v.widgets.hovered.bg_stroke = Stroke::new(1.0_f32, Color32::from_rgb(70, 82, 100));
-    v.widgets.active.bg_fill = CARD_HOVER;
-    v.widgets.active.weak_bg_fill = CARD_HOVER;
+    v.widgets.hovered.bg_fill = Color32::from_rgb(62, 62, 62);
+    v.widgets.hovered.weak_bg_fill = Color32::from_rgb(62, 62, 62);
+    v.widgets.hovered.bg_stroke = Stroke::new(1.0_f32, Color32::from_rgb(90, 90, 90));
+    v.widgets.active.bg_fill = Color32::from_rgb(70, 70, 70);
+    v.widgets.active.weak_bg_fill = Color32::from_rgb(70, 70, 70);
     v.selection.bg_fill = alpha(accent(), 70);
     v.selection.stroke = Stroke::new(1.0_f32, accent());
     ctx.set_visuals(v);
