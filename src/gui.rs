@@ -28,7 +28,6 @@ use crate::util;
 // ---------------- 配色（Windows 11 Fluent 深色 Mica 材质色板） ----------------
 // 主内容区与标题栏共用同一块深蓝灰 Mica 底色，窗口标题栏通过 DWM 强制设为相同颜色，避免出现上下两种材质
 const BG: Color32 = Color32::from_rgb(28, 32, 40);
-const SIDEBAR: Color32 = Color32::from_rgb(22, 26, 34);
 const CARD: Color32 = Color32::from_rgb(43, 47, 56);
 const CARD2: Color32 = Color32::from_rgb(58, 63, 75);
 const BORDER_SOFT: Color32 = Color32::from_rgb(54, 60, 72);
@@ -312,6 +311,8 @@ pub fn run() -> eframe::Result<()> {
             .with_inner_size([1440.0, 900.0])
             .with_min_inner_size([1120.0, 700.0])
             .with_title("听歌统计 · ListenBrainz SMTC")
+            .with_decorations(false)
+            .with_resizable(true)
             .with_icon(Arc::new(build_app_icon())),
         centered: true,
         ..Default::default()
@@ -809,13 +810,32 @@ impl eframe::App for App {
         let sidebar_bg = if self.transparency {
             Color32::TRANSPARENT
         } else {
-            SIDEBAR
+            // 不透明模式下侧栏与内容区也使用同一底色，整个窗口是一块连续平面
+            BG
         };
         let central_bg = if self.transparency {
             Color32::TRANSPARENT
         } else {
             BG
         };
+        let title_bg = if self.transparency {
+            Color32::TRANSPARENT
+        } else {
+            BG
+        };
+
+        // 自定义标题栏：无系统边框，和侧栏/内容区共用同一份亚克力背景，完全融为一体
+        egui::TopBottomPanel::top("titlebar")
+            .exact_height(44.0)
+            .show_separator_line(false)
+            .frame(egui::Frame::none().fill(title_bg))
+            .show(ctx, |ui| {
+                if let Some(tex) = &acrylic_tex {
+                    paint_acrylic_panel(ui, tex);
+                }
+                self.title_bar(ui);
+            });
+        handle_window_resize(ctx);
 
         // 侧边栏
         egui::SidePanel::left("sidebar")
@@ -893,6 +913,51 @@ impl eframe::App for App {
     }
 }
 
+/// 无边框窗口的 5px 边缘缩放热区（左/右/上/下与四角）。
+fn handle_window_resize(ctx: &egui::Context) {
+    let maximized = ctx.input(|i| i.viewport().maximized.unwrap_or(false));
+    if maximized {
+        return;
+    }
+    let screen = ctx.screen_rect();
+    let edge = 5.0;
+    let Some(pos) = ctx.input(|i| i.pointer.hover_pos()) else {
+        return;
+    };
+    let left = pos.x <= screen.left() + edge;
+    let right = pos.x >= screen.right() - edge;
+    let top = pos.y <= screen.top() + edge;
+    let bottom = pos.y >= screen.bottom() - edge;
+    let dir = match (left, right, top, bottom) {
+        (true, _, true, _) => Some(egui::viewport::ResizeDirection::NorthWest),
+        (_, true, true, _) => Some(egui::viewport::ResizeDirection::NorthEast),
+        (true, _, _, true) => Some(egui::viewport::ResizeDirection::SouthWest),
+        (_, true, _, true) => Some(egui::viewport::ResizeDirection::SouthEast),
+        (true, _, _, _) => Some(egui::viewport::ResizeDirection::West),
+        (_, true, _, _) => Some(egui::viewport::ResizeDirection::East),
+        (_, _, true, _) => Some(egui::viewport::ResizeDirection::North),
+        (_, _, _, true) => Some(egui::viewport::ResizeDirection::South),
+        _ => None,
+    };
+    if let Some(dir) = dir {
+        let cursor = match dir {
+            egui::viewport::ResizeDirection::North | egui::viewport::ResizeDirection::South => {
+                egui::CursorIcon::ResizeVertical
+            }
+            egui::viewport::ResizeDirection::East | egui::viewport::ResizeDirection::West => {
+                egui::CursorIcon::ResizeHorizontal
+            }
+            egui::viewport::ResizeDirection::NorthWest
+            | egui::viewport::ResizeDirection::SouthEast => egui::CursorIcon::ResizeNwSe,
+            _ => egui::CursorIcon::ResizeNeSw,
+        };
+        ctx.set_cursor_icon(cursor);
+        if ctx.input(|i| i.pointer.primary_pressed()) {
+            ctx.send_viewport_cmd(egui::ViewportCommand::BeginResize(dir));
+        }
+    }
+}
+
 /// 在面板内容之前铺一层磨砂亚克力背景（按面板在窗口中的位置映射纹理 UV），
 /// 再叠加深色着色。侧栏与主内容使用同一份背景参数，因此二者完全融为一体。
 fn paint_acrylic_panel(ui: &Ui, tex: &egui::TextureHandle) {
@@ -923,21 +988,114 @@ fn paint_acrylic_panel(ui: &Ui, tex: &egui::TextureHandle) {
 // ==================== 侧边栏 ====================
 
 impl App {
-    fn sidebar(&mut self, ui: &mut Ui) {
-        // 侧栏与主内容依靠底色差异区分，不再额外绘制分割线
+    /// 自定义一体化标题栏：绘制品牌标识与窗口控制按钮，空白区域可拖动/双击最大化。
+    /// 背景已由 TopBottomPanel 先绘制（与侧栏、内容区同一份材质），此处只负责内容。
+    fn title_bar(&mut self, ui: &mut Ui) {
+        let rect = ui.max_rect();
+        let ctx = ui.ctx().clone();
+        let btn_w = 46.0_f32;
+        let drag_rect =
+            Rect::from_min_max(rect.min, pos2(rect.max.x - btn_w * 3.0, rect.max.y));
+        let drag = ui.interact(
+            drag_rect,
+            egui::Id::new("win_title_drag"),
+            Sense::click_and_drag(),
+        );
+        let maximized = ctx.input(|i| i.viewport().maximized.unwrap_or(false));
+        if drag.drag_started() {
+            ctx.send_viewport_cmd(egui::ViewportCommand::StartDrag);
+        }
+        if drag.double_clicked() {
+            ctx.send_viewport_cmd(egui::ViewportCommand::Maximized(!maximized));
+        }
 
-        // Logo + 标题
-        ui.horizontal(|ui| {
-            let (rect, _) = ui.allocate_exact_size(vec2(36.0, 36.0), Sense::hover());
-            draw_logo(ui.painter(), rect);
-            ui.add_space(8.0);
-            ui.vertical(|ui| {
-                ui.add_space(1.0);
-                ui.label(RichText::new("听歌统计").size(font_size(16.5)).color(TEXT).strong());
-                ui.label(RichText::new("ListenBrainz · SMTC").size(font_size(10.0)).color(MUTED));
-            });
-        });
-        ui.add_space(20.0);
+        let p = ui.painter();
+        let logo = Rect::from_min_size(
+            pos2(rect.left() + 16.0, rect.center().y - 11.0),
+            vec2(22.0, 22.0),
+        );
+        draw_logo(p, logo);
+        p.text(
+            pos2(logo.right() + 10.0, rect.center().y),
+            Align2::LEFT_CENTER,
+            "听歌统计",
+            FontId::proportional(font_size(13.5)),
+            TEXT,
+        );
+        p.text(
+            pos2(rect.left() + 130.0, rect.center().y + 1.0),
+            Align2::LEFT_CENTER,
+            "ListenBrainz · SMTC",
+            FontId::proportional(font_size(9.5)),
+            MUTED,
+        );
+
+        // 窗口控制按钮：最小化 / 最大化（还原） / 关闭
+        for (i, kind) in ["min", "max", "close"].iter().enumerate() {
+            let x0 = rect.right() - btn_w * (3.0 - i as f32);
+            let br = Rect::from_min_size(pos2(x0, rect.top()), vec2(btn_w, rect.height()));
+            let resp = ui.interact(br, egui::Id::new(("win_btn", i)), Sense::click());
+            if resp.hovered() {
+                let fill = if *kind == "close" {
+                    Color32::from_rgb(196, 43, 28)
+                } else {
+                    Color32::from_rgba_unmultiplied(255, 255, 255, 18)
+                };
+                ui.painter().rect_filled(br, Rounding::ZERO, fill);
+            }
+            let c = br.center();
+            let s = Stroke::new(1.2_f32, Color32::WHITE);
+            match *kind {
+                "min" => {
+                    ui.painter()
+                        .line_segment([pos2(c.x - 5.0, c.y), pos2(c.x + 5.0, c.y)], s);
+                }
+                "max" => {
+                    if maximized {
+                        ui.painter().rect_stroke(
+                            Rect::from_min_size(pos2(c.x - 5.0, c.y - 3.0), vec2(8.0, 8.0)),
+                            Rounding::same(1.0),
+                            Stroke::new(1.0_f32, Color32::WHITE),
+                        );
+                        ui.painter().rect_stroke(
+                            Rect::from_min_size(pos2(c.x - 3.0, c.y - 5.0), vec2(8.0, 8.0)),
+                            Rounding::same(1.0),
+                            Stroke::new(1.0_f32, Color32::WHITE),
+                        );
+                    } else {
+                        ui.painter().rect_stroke(
+                            Rect::from_min_size(pos2(c.x - 5.0, c.y - 5.0), vec2(10.0, 10.0)),
+                            Rounding::same(1.0),
+                            s,
+                        );
+                    }
+                }
+                _ => {
+                    ui.painter().line_segment(
+                        [pos2(c.x - 5.0, c.y - 5.0), pos2(c.x + 5.0, c.y + 5.0)],
+                        s,
+                    );
+                    ui.painter().line_segment(
+                        [pos2(c.x + 5.0, c.y - 5.0), pos2(c.x - 5.0, c.y + 5.0)],
+                        s,
+                    );
+                }
+            }
+            if resp.clicked() {
+                match *kind {
+                    "min" => ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(true)),
+                    "max" => {
+                        ctx.send_viewport_cmd(egui::ViewportCommand::Maximized(!maximized))
+                    }
+                    _ => ctx.send_viewport_cmd(egui::ViewportCommand::Close),
+                }
+            }
+        }
+    }
+
+    fn sidebar(&mut self, ui: &mut Ui) {
+        // 侧栏与主内容共用同一份背景（标题栏 / 侧栏 / 内容区一体），无分割线也无独立底色
+        ui.add_space(2.0);
 
         // 导航：平面列表 + 左侧主题色短指示条（WinUI NavigationView）
         let top_pages = [Page::Overview, Page::History, Page::Sessions, Page::Outbox, Page::ListenBrainz];
