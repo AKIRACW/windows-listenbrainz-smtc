@@ -692,19 +692,8 @@ impl App {
                 Color32::from_rgb(118, 118, 118),
             );
             ui.add_space(6.0);
-            let has_track = self
-                .shared
-                .snapshots()
-                .iter()
-                .any(|s| s.meta.as_ref().map(|m| m.is_valid()).unwrap_or(false));
-            let card_h = if has_track { 82.0 } else { 62.0 };
-            ui.allocate_ui_with_layout(
-                vec2(ui.available_width(), card_h),
-                Layout::top_down(Align::Min),
-                |ui| {
-                    self.sidebar_now_playing(ui);
-                },
-            );
+            // 直接在 bottom_up 布局中渲染卡片，由卡片内容决定实际高度，避免字号放大后与状态行重叠
+            self.sidebar_now_playing(ui);
         });
     }
 
@@ -2076,7 +2065,7 @@ impl App {
                     });
                 });
                 ui.add_space(8.0);
-                lb_evolution_chart(ui, &stats.artist_evolution, total_w, 230.0);
+                lb_evolution_chart(ui, &stats.artist_evolution, total_w, 264.0);
             });
             ui.add_space(16.0);
         });
@@ -2389,15 +2378,20 @@ fn lb_daily_heatmap(ui: &mut Ui, rows: &[Vec<i64>]) {
             }
         });
     }
-    // 横轴小时标签
+    // 横轴小时标签：使用与色块相同的固定列宽，居中绘制在每个小时列下方
     ui.horizontal(|ui| {
         ui.add_space(label_w);
         for h in 0..24 {
-            ui.allocate_ui_with_layout(vec2(cell_w, 14.0), Layout::left_to_right(Align::Center), |ui| {
-                if h % 2 == 0 {
-                    ui.label(RichText::new(format!("{h}")).size(font_size(9.5)).color(MUTED));
-                }
-            });
+            let (r, _) = ui.allocate_exact_size(vec2(cell_w, 16.0), Sense::hover());
+            if h % 2 == 0 {
+                ui.painter().text(
+                    r.center(),
+                    Align2::CENTER_CENTER,
+                    format!("{h}"),
+                    FontId::proportional(font_size(9.5)),
+                    MUTED,
+                );
+            }
         }
     });
     ui.spacing_mut().item_spacing = old_spacing;
@@ -2769,7 +2763,7 @@ fn lb_evolution_chart(
     let p = ui.painter();
     let plot = Rect::from_min_max(
         pos2(rect.left(), rect.top() + 12.0),
-        pos2(rect.right(), rect.bottom() - 50.0),
+        pos2(rect.right(), rect.bottom() - 92.0),
     );
     for i in 0..=3 {
         let y = plot.top() + plot.height() * i as f32 / 3.0;
@@ -2812,7 +2806,7 @@ fn lb_evolution_chart(
         }
     }
     p.text(
-        pos2(plot.right(), plot.bottom() + 20.0),
+        pos2(plot.right(), plot.bottom() + 30.0),
         Align2::RIGHT_CENTER,
         if has_labels {
             "日期（本地时间）"
@@ -2822,8 +2816,9 @@ fn lb_evolution_chart(
         FontId::proportional(font_size(9.5)),
         MUTED,
     );
-    let legend_y1 = rect.bottom() - 16.0;
-    let legend_y2 = rect.bottom() - 3.0;
+    // 图例固定两行，行距按放大后的字号留足，避免上下行重叠
+    let legend_y1 = rect.bottom() - 34.0;
+    let legend_y2 = rect.bottom() - 12.0;
     let col_w = rect.width() / 4.0;
     for (i, (name, col, _)) in series.iter().take(8).enumerate() {
         let row = i / 4;
@@ -4056,6 +4051,34 @@ fn build_app_icon() -> egui::IconData {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn bottom_up_frame_measures_height_above_status() {
+        let rects = Arc::new(std::sync::Mutex::new((Rect::NOTHING, Rect::NOTHING)));
+        let ctx = egui::Context::default();
+        let mut input = egui::RawInput::default();
+        input.screen_rect = Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(400.0, 600.0)));
+        let r2 = rects.clone();
+        let _ = ctx.run(input, |ctx| {
+            egui::SidePanel::left("t").exact_width(228.0).show(ctx, |ui| {
+                ui.with_layout(Layout::bottom_up(Align::Min), |ui| {
+                    let (s, _) = ui.allocate_exact_size(vec2(ui.available_width(), 30.0), Sense::hover());
+                    ui.add_space(6.0);
+                    let resp = egui::Frame::none().inner_margin(Margin::same(10.0)).show(ui, |ui| {
+                        ui.set_width(184.0);
+                        ui.label(RichText::new("标题").size(font_size(12.5)));
+                        ui.label(RichText::new("艺人").size(font_size(10.5)));
+                        ui.label(RichText::new("正在播放").size(font_size(9.5)));
+                        let _ = ui.allocate_exact_size(vec2(100.0, 3.0), Sense::hover());
+                    });
+                    *r2.lock().unwrap() = (s, resp.response.rect);
+                });
+            });
+        });
+        let (status, card) = *rects.lock().unwrap();
+        assert!(card.bottom() <= status.top() + 0.5, "card bottom {} overlaps status top {}", card.bottom(), status.top());
+        assert!(card.bottom() > status.top() - 20.0, "unexpected gap");
+    }
 
     #[test]
     fn msyh_font_loads_and_lays_out() {
