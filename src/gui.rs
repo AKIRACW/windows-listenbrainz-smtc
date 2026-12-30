@@ -66,20 +66,10 @@ fn alpha(c: Color32, a: u8) -> Color32 {
     Color32::from_rgba_unmultiplied(c.r(), c.g(), c.b(), a)
 }
 
-/// 主内容区背景：Windows 11 深色模式的低对比中性渐变（无彩色光晕）。
-fn paint_backdrop(ui: &Ui) {
-    let rect = ui.max_rect();
-    let p = ui.painter().with_clip_rect(rect);
-    let top = Color32::from_rgb(35, 35, 35);
-    let bottom = Color32::from_rgb(26, 26, 26);
-    let mut mesh = egui::epaint::Mesh::default();
-    mesh.colored_vertex(pos2(rect.left(), rect.top()), top);
-    mesh.colored_vertex(pos2(rect.right(), rect.top()), top);
-    mesh.colored_vertex(pos2(rect.right(), rect.bottom()), bottom);
-    mesh.colored_vertex(pos2(rect.left(), rect.bottom()), bottom);
-    mesh.add_triangle(0, 1, 2);
-    mesh.add_triangle(0, 2, 3);
-    p.add(Shape::mesh(mesh));
+/// 主内容区背景：使用统一的 Windows 11 深色底，由 CentralPanel 整体铺满，
+/// 避免内容边距处出现与内层渐变不一致的接缝。
+fn background() -> Color32 {
+    BG
 }
 
 /// 页面标题区块：Windows 11 设置页风格的大标题 + 说明文字。
@@ -588,11 +578,10 @@ impl eframe::App for App {
         egui::CentralPanel::default()
             .frame(
                 egui::Frame::none()
-                    .fill(BG)
+                    .fill(background())
                     .inner_margin(Margin::symmetric(28.0, 22.0)),
             )
             .show(ctx, |ui| {
-                paint_backdrop(ui);
                 if let Some(err) = self.startup_error.clone() {
                     card(ui, |ui| {
                         ui.colored_label(RED, err);
