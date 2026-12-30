@@ -79,7 +79,7 @@ fn alpha(c: Color32, a: u8) -> Color32 {
 }
 
 /// 主内容区背景：
-/// - 透明效果开启时使用 DWM Mica 系统背景，面板本身保持全透明（显示系统 Mica 材质）；
+/// - 透明效果开启时由应用内磨砂亚克力材质铺底，面板本身保持透明（与侧栏共用同一背景）；
 /// - 关闭时使用与标题栏一致的深蓝灰不透明底色。
 fn background() -> Color32 {
     if transparency_on() {
@@ -89,19 +89,11 @@ fn background() -> Color32 {
     }
 }
 
-/// 侧栏表面：透明模式下使用半透明深色层，叠加在 Mica 背景之上。
-fn sidebar_fill() -> Color32 {
-    if transparency_on() {
-        Color32::from_rgba_unmultiplied(18, 22, 30, 168)
-    } else {
-        SIDEBAR
-    }
-}
 
-/// 卡片表面：透明模式下略微透出 Mica 壁纸颜色。
+/// 卡片表面：透明模式下使用半透明磨砂层，透出亚克力背景的壁纸色彩。
 fn card_fill() -> Color32 {
     if transparency_on() {
-        Color32::from_rgba_unmultiplied(42, 46, 55, 208)
+        Color32::from_rgba_unmultiplied(46, 51, 62, 196)
     } else {
         CARD
     }
@@ -110,9 +102,18 @@ fn card_fill() -> Color32 {
 /// 次级填充表面（输入框/标签/进度条轨道等）。
 fn card2_fill() -> Color32 {
     if transparency_on() {
-        Color32::from_rgba_unmultiplied(62, 68, 82, 225)
+        Color32::from_rgba_unmultiplied(69, 76, 91, 218)
     } else {
         CARD2
+    }
+}
+
+/// 细边框：透明模式下改为低对比度的白色磨砂描边，避免深色硬线割裂。
+fn border_soft() -> Color32 {
+    if transparency_on() {
+        Color32::from_rgba_unmultiplied(255, 255, 255, 26)
+    } else {
+        BORDER_SOFT
     }
 }
 
@@ -357,7 +358,7 @@ struct App {
     /// 主窗口原生句柄（用于运行中切换 DWM 材质）
     window_raw: Option<isize>,
     /// Mica 壁纸材质纹理（透明效果开启时作为窗口背景，半透明表面叠加其上）
-    mica_tex: Option<egui::TextureHandle>,
+    acrylic_tex: Option<egui::TextureHandle>,
 
     // 系统托盘与窗口关闭行为
     tray: Option<tray_icon::TrayIcon>,
@@ -461,7 +462,7 @@ impl App {
             accent_edit: accent_rgb,
             transparency,
             window_raw,
-            mica_tex: Some(build_mica_texture(&cc.egui_ctx)),
+            acrylic_tex: Some(build_acrylic_texture(&cc.egui_ctx)),
             tray,
             tray_error,
             exit_requested,
@@ -511,7 +512,7 @@ impl App {
             accent_edit: [52, 211, 153],
             transparency: false,
             window_raw: None,
-            mica_tex: None,
+            acrylic_tex: None,
             tray: None,
             tray_error: None,
             exit_requested: Arc::new(AtomicBool::new(false)),
@@ -569,14 +570,14 @@ impl App {
             self.save_config(
                 cfg,
                 Some(if on {
-                    "已开启透明效果（Mica）"
+                    "已开启透明效果（磨砂亚克力）"
                 } else {
                     "已关闭透明效果"
                 }),
             );
         } else {
             self.toast(if on {
-                "已开启透明效果（Mica）"
+                "已开启透明效果（磨砂亚克力）"
             } else {
                 "已关闭透明效果"
             });
@@ -798,11 +799,10 @@ impl eframe::App for App {
         ctx.request_repaint_after(Duration::from_millis(250));
 
         // 透明效果：先在整个窗口底层绘制 Mica 壁纸材质（模糊壁纸 + 深色着色），
-        // 侧栏与卡片再以半透明表面叠加其上。
-        // 透明效果：在各面板内容之前绘制 Mica 壁纸材质（模糊壁纸 + 深色着色），
-        // 侧栏与卡片再以半透明表面叠加其上。
-        let mica_tex = if self.transparency {
-            self.mica_tex.clone()
+        // 透明效果：在各面板内容之前绘制磨砂亚克力背景（强模糊壁纸 + 深色着色 + 细颗粒磨砂），
+        // 侧栏与内容区共用同一背景完全融为一体，卡片再以半透明磨砂表面叠加其上。
+        let acrylic_tex = if self.transparency {
+            self.acrylic_tex.clone()
         } else {
             None
         };
@@ -827,8 +827,8 @@ impl eframe::App for App {
                     .inner_margin(Margin::symmetric(12.0, 16.0)),
             )
             .show(ctx, |ui| {
-                if let Some(tex) = &mica_tex {
-                    paint_mica_panel(ui, tex, Some(sidebar_fill()));
+                if let Some(tex) = &acrylic_tex {
+                    paint_acrylic_panel(ui, tex);
                 }
                 self.sidebar(ui);
             });
@@ -845,8 +845,8 @@ impl eframe::App for App {
                     .inner_margin(Margin::symmetric(28.0, 22.0)),
             )
             .show(ctx, |ui| {
-                if let Some(tex) = &mica_tex {
-                    paint_mica_panel(ui, tex, None);
+                if let Some(tex) = &acrylic_tex {
+                    paint_acrylic_panel(ui, tex);
                 }
                 if let Some(err) = self.startup_error.clone() {
                     card(ui, |ui| {
@@ -893,9 +893,9 @@ impl eframe::App for App {
     }
 }
 
-/// 在面板内容之前铺一层 Mica 壁纸材质（按面板在窗口中的位置映射纹理 UV），
-/// 再叠加深色着色与可选的面板表面色。
-fn paint_mica_panel(ui: &Ui, tex: &egui::TextureHandle, overlay: Option<Color32>) {
+/// 在面板内容之前铺一层磨砂亚克力背景（按面板在窗口中的位置映射纹理 UV），
+/// 再叠加深色着色。侧栏与主内容使用同一份背景参数，因此二者完全融为一体。
+fn paint_acrylic_panel(ui: &Ui, tex: &egui::TextureHandle) {
     let rect = ui.clip_rect();
     let screen = ui.ctx().screen_rect();
     if screen.width() <= 1.0 || screen.height() <= 1.0 || rect.width() <= 1.0 {
@@ -916,11 +916,8 @@ fn paint_mica_panel(ui: &Ui, tex: &egui::TextureHandle, overlay: Option<Color32>
     p.rect_filled(
         rect,
         Rounding::ZERO,
-        Color32::from_rgba_unmultiplied(16, 20, 28, 188),
+        Color32::from_rgba_unmultiplied(18, 22, 30, 122),
     );
-    if let Some(c) = overlay {
-        p.rect_filled(rect, Rounding::ZERO, c);
-    }
 }
 
 // ==================== 侧边栏 ====================
@@ -1005,7 +1002,7 @@ impl App {
 
         let frame_resp = egui::Frame::none()
             .fill(card_fill())
-            .stroke(Stroke::new(1.0_f32, BORDER_SOFT))
+            .stroke(Stroke::new(1.0_f32, border_soft()))
             .rounding(Rounding::same(8.0))
             .inner_margin(Margin::same(10.0));
         let frame_resp = frame_resp
@@ -1147,8 +1144,13 @@ fn nav_item(ui: &mut Ui, page: Page, selected: bool) -> bool {
     let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 40.0), Sense::click());
     let p = ui.painter();
     if selected {
-        // WinUI NavigationView：中性选中底色 + 左侧主题色短指示条
-        p.rect_filled(rect, Rounding::same(4.0), card_fill());
+        // WinUI NavigationView：中性选中底色 + 左侧主题色短指示条（透明模式下更轻的磨砂高亮，避免形成独立侧栏块）
+        let sel_bg = if transparency_on() {
+            Color32::from_rgba_unmultiplied(255, 255, 255, 22)
+        } else {
+            CARD
+        };
+        p.rect_filled(rect, Rounding::same(4.0), sel_bg);
         let bar = Rect::from_min_size(
             pos2(rect.left() + 1.0, rect.center().y - 8.0),
             vec2(3.0, 16.0),
@@ -3208,7 +3210,7 @@ fn page_settings(&mut self, ui: &mut Ui) {
                     ui,
                     SetIcon::Transparency,
                     "透明效果",
-                    "窗口和表面显示半透明（Windows 11 Mica 材质）",
+                    "窗口和表面使用半透明磨砂亚克力材质（Windows 11 Acrylic）",
                     self.transparency,
                 ) {
                     toggle_transparency = true;
@@ -3690,7 +3692,7 @@ fn draw_setting_icon(p: &Painter, rect: Rect, icon: SetIcon, color: Color32) {
 fn settings_card<R>(ui: &mut Ui, add: impl FnOnce(&mut Ui) -> R) -> R {
     egui::Frame::none()
         .fill(card_fill())
-        .stroke(Stroke::new(1.0_f32, BORDER_SOFT))
+        .stroke(Stroke::new(1.0_f32, border_soft()))
         .rounding(Rounding::same(4.0))
         .inner_margin(Margin::symmetric(10.0, 8.0))
         .show(ui, add)
@@ -3751,7 +3753,7 @@ fn setting_row_toggle(
 fn card<R>(ui: &mut Ui, add: impl FnOnce(&mut Ui) -> R) -> R {
     egui::Frame::none()
         .fill(card_fill())
-        .stroke(Stroke::new(1.0_f32, BORDER_SOFT))
+        .stroke(Stroke::new(1.0_f32, border_soft()))
         .rounding(Rounding::same(4.0))
         .inner_margin(Margin::same(16.0))
         .show(ui, add)
@@ -3849,7 +3851,7 @@ fn stat_card(ui: &mut Ui, w: f32, title: &str, value: &str, unit: &str, _accent:
         ui.set_max_width(w);
         let frame = egui::Frame::none()
             .fill(card_fill())
-            .stroke(Stroke::new(1.0_f32, BORDER_SOFT))
+            .stroke(Stroke::new(1.0_f32, border_soft()))
             .rounding(Rounding::same(4.0))
             .inner_margin(Margin::same(16.0));
         frame.show(ui, |ui| {
@@ -4273,10 +4275,12 @@ fn range_label(r: &str) -> &'static str {
     }
 }
 
-/// 生成 Mica 壁纸材质纹理：读取当前桌面壁纸并大幅缩小/模糊，透明模式下叠加在
-/// 半透明表面之下；读取失败时使用与 Windows 11 深色 Mica 接近的冷灰蓝柔和渐变兜底。
-fn build_mica_texture(ctx: &egui::Context) -> egui::TextureHandle {
-    let (w, h) = (64usize, 40usize);
+/// 生成磨砂亚克力背景纹理（Windows 11 Acrylic 风格）：
+/// 读取当前桌面壁纸并大幅缩小/模糊，叠加细颗粒磨砂噪声；透明模式下铺在窗口底层，
+/// 侧栏与内容区共用同一份背景，卡片再以半透明磨砂表面叠加其上。
+/// 读取失败时使用冷灰蓝柔和渐变兜底。
+fn build_acrylic_texture(ctx: &egui::Context) -> egui::TextureHandle {
+    let (w, h) = (384usize, 240usize);
     let mut rgba = wallpaper_small(w, h).unwrap_or_else(|| {
         // 柔和冷灰蓝渐变 + 低饱和色晕，避免纯黑背景显得生硬
         let mut data = vec![0u8; w * h * 4];
@@ -4306,9 +4310,23 @@ fn build_mica_texture(ctx: &egui::Context) -> egui::TextureHandle {
         }
         data
     });
-    box_blur_rgba(&mut rgba, w, h, 3, 2);
+    box_blur_rgba(&mut rgba, w, h, 7, 2);
+    add_frost_noise(&mut rgba);
     let image = egui::ColorImage::from_rgba_unmultiplied([w, h], &rgba);
-    ctx.load_texture("mica_wallpaper", image, egui::TextureOptions::LINEAR)
+    ctx.load_texture("acrylic_wallpaper", image, egui::TextureOptions::LINEAR)
+}
+
+/// 亚克力材质的细颗粒磨砂噪声：对每个像素叠加确定性的低幅度亮度扰动。
+fn add_frost_noise(data: &mut [u8]) {
+    let mut seed = 0x9E37_79B9u32;
+    for px in data.chunks_exact_mut(4) {
+        seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+        let n = ((seed >> 24) as i32 - 128) / 28; // 约 -4..+4 的细颗粒扰动
+        for c in 0..3 {
+            px[c] = (px[c] as i32 + n).clamp(0, 255) as u8;
+        }
+        px[3] = 255;
+    }
 }
 
 fn wallpaper_small(w: usize, h: usize) -> Option<Vec<u8>> {
@@ -4434,7 +4452,7 @@ fn install_visuals(ctx: &egui::Context) {
     v.extreme_bg_color = Color32::from_rgb(24, 28, 35);
     v.faint_bg_color = Color32::from_rgb(36, 41, 50);
     v.override_text_color = Some(TEXT);
-    v.widgets.noninteractive.bg_stroke = Stroke::new(1.0_f32, BORDER_SOFT);
+    v.widgets.noninteractive.bg_stroke = Stroke::new(1.0_f32, border_soft());
     v.widgets.noninteractive.rounding = Rounding::same(4.0);
     for w in [
         &mut v.widgets.inactive,
