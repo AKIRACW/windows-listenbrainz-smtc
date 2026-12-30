@@ -840,6 +840,7 @@ impl eframe::App for App {
         // 侧边栏
         egui::SidePanel::left("sidebar")
             .resizable(false)
+            .show_separator_line(false)
             .exact_width(228.0)
             .frame(
                 egui::Frame::none()
