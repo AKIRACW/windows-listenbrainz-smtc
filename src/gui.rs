@@ -26,14 +26,14 @@ use crate::store::{self, Db, OutboxDetail};
 use crate::util;
 
 // ---------------- 配色 ----------------
-const BG: Color32 = Color32::from_rgb(14, 17, 22);
-const SIDEBAR: Color32 = Color32::from_rgb(11, 14, 19);
-const CARD: Color32 = Color32::from_rgb(23, 27, 34);
-const CARD_HOVER: Color32 = Color32::from_rgb(30, 36, 46);
-const CARD2: Color32 = Color32::from_rgb(36, 42, 54);
-const BORDER: Color32 = Color32::from_rgb(35, 40, 51);
-const TEXT: Color32 = Color32::from_rgb(230, 233, 239);
-const MUTED: Color32 = Color32::from_rgb(138, 147, 166);
+const BG: Color32 = Color32::from_rgb(8, 9, 13);
+const SIDEBAR: Color32 = Color32::from_rgb(11, 12, 18);
+const CARD: Color32 = Color32::from_rgb(19, 21, 29);
+const CARD_HOVER: Color32 = Color32::from_rgb(28, 31, 42);
+const CARD2: Color32 = Color32::from_rgb(32, 35, 47);
+const BORDER: Color32 = Color32::from_rgb(37, 40, 53);
+const TEXT: Color32 = Color32::from_rgb(240, 242, 247);
+const MUTED: Color32 = Color32::from_rgb(148, 156, 174);
 const BLUE: Color32 = Color32::from_rgb(96, 165, 250);
 const PURPLE: Color32 = Color32::from_rgb(167, 139, 250);
 const AMBER: Color32 = Color32::from_rgb(251, 191, 36);
@@ -67,6 +67,78 @@ fn alpha(c: Color32, a: u8) -> Color32 {
     Color32::from_rgba_unmultiplied(c.r(), c.g(), c.b(), a)
 }
 
+/// 柔和的径向氛围光：用中心不透明、边缘透明的三角扇 Mesh 做平滑渐变，避免同心圆色带。
+fn paint_radial_glow(p: &Painter, center: Pos2, radius: f32, color: Color32, strength: u8) {
+    if radius <= 1.0 || strength == 0 {
+        return;
+    }
+    let n = 40u32;
+    let mut mesh = egui::epaint::Mesh::default();
+    mesh.colored_vertex(center, alpha(color, strength));
+    for i in 0..n {
+        let ang = i as f32 / n as f32 * std::f32::consts::TAU;
+        let pos = center + vec2(ang.cos(), ang.sin()) * radius;
+        mesh.colored_vertex(pos, alpha(color, 0));
+    }
+    for i in 0..n {
+        let a = 1 + i;
+        let b = 1 + (i + 1) % n;
+        mesh.add_triangle(0, a, b);
+    }
+    p.add(Shape::mesh(mesh));
+}
+
+/// 主内容区背景：深空黑底 + 主题色/紫蓝氛围光晕 + 细颗粒亮度顶边。
+fn paint_backdrop(ui: &Ui) {
+    let rect = ui.max_rect();
+    let p = ui.painter().with_clip_rect(rect);
+    p.rect_filled(rect, Rounding::ZERO, BG);
+    paint_radial_glow(
+        &p,
+        pos2(rect.right() - 70.0, rect.top() + 40.0),
+        560.0,
+        accent(),
+        7,
+    );
+    paint_radial_glow(
+        &p,
+        pos2(rect.left() + 90.0, rect.bottom() - 10.0),
+        460.0,
+        PURPLE,
+        5,
+    );
+    // 顶部一条很淡的渐变高光线，增加窗口层次感
+    let line_rect = Rect::from_min_size(rect.min, vec2(rect.width(), 1.0));
+    let mut mesh = egui::epaint::Mesh::default();
+    let clear = alpha(accent(), 0);
+    let mid = alpha(accent(), 55);
+    mesh.colored_vertex(pos2(line_rect.left(), line_rect.top()), clear);
+    mesh.colored_vertex(pos2(line_rect.left() + line_rect.width() * 0.45, line_rect.top()), mid);
+    mesh.colored_vertex(pos2(line_rect.right(), line_rect.top()), clear);
+    mesh.add_triangle(0, 1, 2);
+    p.add(Shape::mesh(mesh));
+}
+
+/// 页面标题区块：小号英文 eyebrow + 中文主标题 + 说明文字。
+fn page_heading(ui: &mut Ui, kicker: &str, title: &str, subtitle: &str) {
+    ui.vertical(|ui| {
+        ui.horizontal(|ui| {
+            let (bar, _) = ui.allocate_exact_size(vec2(14.0, 2.0), Sense::hover());
+            ui.painter().rect_filled(bar, Rounding::same(1.0), accent());
+            ui.add_space(1.0);
+            ui.label(
+                RichText::new(kicker)
+                    .size(9.5)
+                    .color(alpha(accent(), 230))
+                    .strong(),
+            );
+        });
+        ui.add_space(2.0);
+        ui.label(RichText::new(title).size(27.0).color(TEXT).strong());
+        ui.label(RichText::new(subtitle).size(12.0).color(MUTED));
+    });
+}
+
 const THEME_PRESETS: [(&str, [u8; 3]); 8] = [
     ("薄荷绿", [52, 211, 153]),
     ("天空蓝", [56, 189, 248]),
@@ -89,15 +161,6 @@ enum Page {
 }
 
 impl Page {
-    const ALL: [Page; 6] = [
-        Page::Overview,
-        Page::History,
-        Page::Sessions,
-        Page::Outbox,
-        Page::ListenBrainz,
-        Page::Settings,
-    ];
-
     fn label(self) -> &'static str {
         match self {
             Page::Overview => "总览",
@@ -577,6 +640,7 @@ impl eframe::App for App {
                     .inner_margin(Margin::symmetric(24.0, 20.0)),
             )
             .show(ctx, |ui| {
+                paint_backdrop(ui);
                 if let Some(err) = self.startup_error.clone() {
                     card(ui, |ui| {
                         ui.colored_label(RED, err);
@@ -600,12 +664,16 @@ impl eframe::App for App {
                     .anchor(Align2::CENTER_BOTTOM, vec2(0.0, -24.0))
                     .show(ctx, |ui| {
                         egui::Frame::none()
-                            .fill(Color32::from_rgb(32, 40, 52))
-                            .stroke(Stroke::new(1.0_f32, BORDER))
-                            .rounding(Rounding::same(18.0))
-                            .inner_margin(Margin::symmetric(18.0, 10.0))
+                            .fill(Color32::from_rgb(24, 27, 37))
+                            .stroke(Stroke::new(1.0_f32, alpha(accent(), 80)))
+                            .rounding(Rounding::same(20.0))
+                            .inner_margin(Margin::symmetric(20.0, 10.0))
                             .show(ui, |ui| {
-                                ui.label(RichText::new(&msg).size(13.0).color(TEXT));
+                                ui.horizontal(|ui| {
+                                    let (dot, _) = ui.allocate_exact_size(vec2(8.0, 8.0), Sense::hover());
+                                    ui.painter().circle_filled(dot.center(), 3.0, accent());
+                                    ui.label(RichText::new(&msg).size(13.0).color(TEXT));
+                                });
                             });
                     });
             } else {
@@ -626,35 +694,67 @@ impl eframe::App for App {
 
 impl App {
     fn sidebar(&mut self, ui: &mut Ui) {
+        // 侧栏氛围光与右侧分隔线
+        let side_rect = ui.max_rect();
+        let sp = ui.painter().with_clip_rect(side_rect);
+        paint_radial_glow(
+            &sp,
+            pos2(side_rect.left() + 10.0, side_rect.top() + 10.0),
+            380.0,
+            accent(),
+            6,
+        );
+        sp.line_segment(
+            [pos2(side_rect.right(), side_rect.top()), pos2(side_rect.right(), side_rect.bottom())],
+            Stroke::new(1.0_f32, Color32::from_rgba_unmultiplied(255, 255, 255, 14)),
+        );
+
         // Logo + 标题
         ui.horizontal(|ui| {
             let (rect, _) = ui.allocate_exact_size(vec2(40.0, 40.0), Sense::hover());
             draw_logo(ui.painter(), rect);
-            ui.add_space(4.0);
+            ui.add_space(6.0);
             ui.vertical(|ui| {
                 ui.add_space(1.0);
-                ui.label(RichText::new("听歌统计").size(18.0).color(TEXT).strong());
-                ui.label(RichText::new("ListenBrainz · SMTC").size(10.5).color(MUTED));
+                ui.label(RichText::new("听歌统计").size(18.5).color(TEXT).strong());
+                ui.label(RichText::new("ListenBrainz · SMTC").size(10.0).color(MUTED));
             });
         });
         ui.add_space(22.0);
 
-        // 导航
-        for page in Page::ALL {
-            let selected = self.page == page;
-            if nav_item(ui, page, selected) {
-                self.page = page;
-                if page == Page::ListenBrainz {
-                    self.maybe_auto_load_lb();
+        // 导航分组（参考 CTA.gallery 的侧栏分组与胶囊高亮）
+        for (idx, (section, pages)) in [
+            ("播放与上报", &[Page::Overview, Page::History, Page::Sessions, Page::Outbox][..]),
+            ("数据洞察", &[Page::ListenBrainz][..]),
+            ("系统", &[Page::Settings][..]),
+        ]
+        .iter()
+        .enumerate()
+        {
+            if idx > 0 {
+                ui.add_space(12.0);
+            }
+            ui.horizontal(|ui| {
+                ui.add_space(6.0);
+                ui.label(RichText::new(*section).size(9.5).color(Color32::from_rgb(94, 103, 122)));
+            });
+            ui.add_space(4.0);
+            for page in pages.iter().copied() {
+                let selected = self.page == page;
+                if nav_item(ui, page, selected) {
+                    self.page = page;
+                    if page == Page::ListenBrainz {
+                        self.maybe_auto_load_lb();
+                    }
                 }
             }
         }
 
         // 底部状态
         ui.with_layout(Layout::bottom_up(Align::Min), |ui| {
-            let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 36.0), Sense::hover());
-            ui.painter().rect_filled(rect, Rounding::same(12.0), CARD);
-            ui.painter().rect_stroke(rect, Rounding::same(12.0), Stroke::new(1.0_f32, BORDER));
+            let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 38.0), Sense::hover());
+            ui.painter().rect_filled(rect, Rounding::same(13.0), CARD);
+            ui.painter().rect_stroke(rect, Rounding::same(13.0), Stroke::new(1.0_f32, BORDER));
             let dot = pos2(rect.left() + 16.0, rect.center().y);
             let pulse = (ui.input(|i| i.time).sin() as f32) * 0.5 + 0.5;
             ui.painter().circle_filled(
@@ -668,7 +768,14 @@ impl App {
                 Align2::LEFT_CENTER,
                 "正在监听 SMTC",
                 FontId::proportional(12.0),
-                MUTED,
+                Color32::from_rgb(206, 212, 224),
+            );
+            ui.painter().text(
+                pos2(rect.right() - 14.0, rect.center().y),
+                Align2::RIGHT_CENTER,
+                "LIVE",
+                FontId::proportional(9.0),
+                alpha(accent(), 220),
             );
             ui.add_space(4.0);
             ui.label(RichText::new(format!("v{}", env!("CARGO_PKG_VERSION"))).size(10.0).color(Color32::from_rgb(75, 84, 100)));
@@ -840,31 +947,44 @@ impl App {
 }
 
 fn nav_item(ui: &mut Ui, page: Page, selected: bool) -> bool {
-    let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 40.0), Sense::click());
+    let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 42.0), Sense::click());
     let p = ui.painter();
     if selected {
-        p.rect_filled(rect, Rounding::same(10.0), alpha(accent(), 30));
+        // 主题色胶囊 + 柔光外圈 + 左侧指示条
+        p.rect_filled(rect.expand(2.0), Rounding::same(14.0), alpha(accent(), 24));
+        p.rect_filled(rect, Rounding::same(12.0), alpha(accent(), 38));
+        p.rect_stroke(rect, Rounding::same(12.0), Stroke::new(1.0_f32, alpha(accent(), 82)));
         let bar = Rect::from_min_size(
             pos2(rect.left(), rect.center().y - 9.0),
             vec2(3.0, 18.0),
         );
         p.rect_filled(bar, Rounding::same(2.0), accent());
     } else if resp.hovered() {
-        p.rect_filled(rect, Rounding::same(10.0), Color32::from_rgba_unmultiplied(255, 255, 255, 8));
+        p.rect_filled(rect, Rounding::same(12.0), Color32::from_rgba_unmultiplied(255, 255, 255, 8));
     }
-    let color = if selected { accent() } else { Color32::from_rgb(130, 140, 158) };
-    let icon_rect = Rect::from_center_size(
-        pos2(rect.left() + 24.0, rect.center().y),
-        vec2(18.0, 18.0),
+    // 统一线性图标底座（参考 Neat Icons 的等距圆角图标格）
+    let icon_tile = Rect::from_center_size(
+        pos2(rect.left() + 25.0, rect.center().y),
+        vec2(28.0, 28.0),
     );
+    if selected {
+        p.rect_filled(icon_tile, Rounding::same(9.0), alpha(accent(), 32));
+    } else if resp.hovered() {
+        p.rect_filled(icon_tile, Rounding::same(9.0), Color32::from_rgba_unmultiplied(255, 255, 255, 8));
+    }
+    let color = if selected { accent() } else { Color32::from_rgb(142, 151, 170) };
+    let icon_rect = Rect::from_center_size(icon_tile.center(), vec2(17.0, 17.0));
     draw_nav_icon(p, icon_rect, page, color);
     p.text(
-        pos2(rect.left() + 44.0, rect.center().y),
+        pos2(rect.left() + 48.0, rect.center().y),
         Align2::LEFT_CENTER,
         page.label(),
         FontId::proportional(14.0),
-        if selected { TEXT } else { Color32::from_rgb(158, 167, 184) },
+        if selected { TEXT } else { Color32::from_rgb(178, 185, 200) },
     );
+    if selected {
+        p.circle_filled(pos2(rect.right() - 14.0, rect.center().y), 2.5, accent());
+    }
     if resp.hovered() {
         ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
     }
@@ -872,7 +992,7 @@ fn nav_item(ui: &mut Ui, page: Page, selected: bool) -> bool {
 }
 
 fn draw_nav_icon(p: &Painter, r: Rect, page: Page, color: Color32) {
-    let s = Stroke::new(1.5_f32, color);
+    let s = Stroke::new(1.7_f32, color);
     let l = r.left();
     let t = r.top();
     let w = r.width();
@@ -1009,18 +1129,12 @@ impl App {
         let range = self.range;
 
         // 顶部标题 + 范围筛选
+        let now = Local::now();
+        let wd = ["周一", "周二", "周三", "周四", "周五", "周六", "周日"]
+            [now.weekday().num_days_from_monday() as usize];
+        let date_text = format!("{} · {} · 实时同步本地播放与 ListenBrainz 数据", now.format("%Y年%m月%d日"), wd);
         ui.horizontal(|ui| {
-            ui.vertical(|ui| {
-                ui.label(RichText::new("总览").size(26.0).color(TEXT).strong());
-                let now = Local::now();
-                let wd = ["周一", "周二", "周三", "周四", "周五", "周六", "周日"]
-                    [now.weekday().num_days_from_monday() as usize];
-                ui.label(
-                    RichText::new(format!("{} · {}", now.format("%Y年%m月%d日"), wd))
-                        .size(12.0)
-                        .color(MUTED),
-                );
-            });
+            page_heading(ui, "OVERVIEW", "总览", &date_text);
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 for (r, label) in [
                     (Range::All, "全部"),
@@ -1035,7 +1149,7 @@ impl App {
                 }
             });
         });
-        ui.add_space(14.0);
+        ui.add_space(12.0);
 
         ScrollArea::vertical()
             .auto_shrink([false, false])
@@ -1459,15 +1573,9 @@ fn range_matches(a: Range, b: Range) -> bool {
 
 impl App {
     fn page_history(&mut self, ui: &mut Ui) {
+        let subtitle = format!("最近 {} 条播放段记录（含跳过/进行中）", self.history.len());
         ui.horizontal(|ui| {
-            ui.vertical(|ui| {
-                ui.label(RichText::new("播放记录").size(26.0).color(TEXT).strong());
-                ui.label(
-                    RichText::new(format!("最近 {} 条播放段记录（含跳过/进行中）", self.history.len()))
-                        .size(12.0)
-                        .color(MUTED),
-                );
-            });
+            page_heading(ui, "HISTORY", "播放记录", &subtitle);
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 let db = self.db.clone();
                 if pill(ui, "刷新", false) {
@@ -1478,7 +1586,7 @@ impl App {
                 }
             });
         });
-        ui.add_space(14.0);
+        ui.add_space(12.0);
         let history = self.history.clone();
         ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
             card(ui, |ui| {
@@ -1494,13 +1602,13 @@ impl App {
         let icon_tex = self.ensure_icon_textures(ui.ctx(), &snaps);
         let mut action: Option<(SessionSnapshot, bool)> = None;
 
-        ui.label(RichText::new("会话管理").size(26.0).color(TEXT).strong());
-        ui.label(
-            RichText::new("系统中所有 SMTC 会话；每个会话可按 App ID 单独开启/关闭统计，修改立即生效")
-                .size(12.0)
-                .color(MUTED),
+        page_heading(
+            ui,
+            "SESSIONS",
+            "会话管理",
+            "系统中所有 SMTC 会话；每个会话可按 App ID 单独开启/关闭统计，修改立即生效",
         );
-        ui.add_space(14.0);
+        ui.add_space(12.0);
         ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
             card(ui, |ui| {
                 ui.set_min_width(ui.available_width());
@@ -1587,21 +1695,19 @@ impl App {
         let mut retry = false;
 
         ui.horizontal(|ui| {
-            ui.vertical(|ui| {
-                ui.label(RichText::new("上报队列").size(26.0).color(TEXT).strong());
-                ui.label(
-                    RichText::new("待发送到 ListenBrainz 的 playing_now / single 记录，断网时自动排队重试")
-                        .size(12.0)
-                        .color(MUTED),
-                );
-            });
+            page_heading(
+                ui,
+                "OUTBOX",
+                "上报队列",
+                "待发送到 ListenBrainz 的 playing_now / single 记录，断网时自动排队重试",
+            );
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 if pill(ui, "立即重试全部", false) {
                     retry = true;
                 }
             });
         });
-        ui.add_space(14.0);
+        ui.add_space(12.0);
         if retry {
             let db = self.db.clone();
             let result = match db.lock() {
@@ -1664,14 +1770,12 @@ impl App {
 impl App {
     fn page_listenbrainz(&mut self, ui: &mut Ui) {
         ui.horizontal(|ui| {
-            ui.vertical(|ui| {
-                ui.label(RichText::new("ListenBrainz").size(26.0).color(TEXT).strong());
-                ui.label(
-                    RichText::new("参考 ListenBrainz 统计页适配的完整数据面板（数据缓存到本地，刷新时先显示上次数据）")
-                        .size(12.0)
-                        .color(MUTED),
-                );
-            });
+            page_heading(
+                ui,
+                "LISTENBRAINZ STATS",
+                "ListenBrainz",
+                "参考 ListenBrainz 统计页适配的完整数据面板（数据缓存到本地，刷新时先显示上次数据）",
+            );
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 if pill(ui, "刷新数据", false) && !self.lb_loading {
                     self.start_lb_fetch();
@@ -2886,9 +2990,8 @@ impl App {
             self.settings_initialized = true;
         }
 
-        ui.label(RichText::new("设置").size(26.0).color(TEXT).strong());
-        ui.label(RichText::new("配置保存在项目目录 config.toml；保存后立即生效").size(12.0).color(MUTED));
-        ui.add_space(14.0);
+        page_heading(ui, "PREFERENCES", "设置", "配置保存在项目目录 config.toml；保存后立即生效");
+        ui.add_space(12.0);
 
         ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
             let w = ui.available_width().min(900.0);
@@ -3190,8 +3293,8 @@ impl App {
 fn card<R>(ui: &mut Ui, add: impl FnOnce(&mut Ui) -> R) -> R {
     egui::Frame::none()
         .fill(CARD)
-        .stroke(Stroke::new(1.0_f32, BORDER))
-        .rounding(Rounding::same(14.0))
+        .stroke(Stroke::new(1.0_f32, Color32::from_rgb(39, 43, 57)))
+        .rounding(Rounding::same(16.0))
         .inner_margin(Margin::same(16.0))
         .show(ui, add)
         .inner
@@ -3212,23 +3315,25 @@ fn pill(ui: &mut Ui, text: &str, active: bool) -> bool {
     let galley = ui
         .painter()
         .layout_no_wrap(text.to_string(), FontId::proportional(12.5), fg);
-    let size = vec2(galley.size().x + 24.0, 28.0);
+    let size = vec2(galley.size().x + 26.0, 30.0);
     let (rect, resp) = ui.allocate_exact_size(size, Sense::click());
-    let fill = if active {
-        accent()
-    } else if resp.hovered() {
-        CARD_HOVER
-    } else {
-        CARD
-    };
+    let p = ui.painter();
     if active {
-        ui.painter().rect_filled(rect, Rounding::same(14.0), fill);
+        // 主题色胶囊 + 外发光，提升选中态的层次感（参考 Modulify / Motionin 的 pill 筛选）
+        p.rect_filled(rect.expand(2.0), Rounding::same(17.0), alpha(accent(), 34));
+        p.rect_filled(rect, Rounding::same(15.0), accent());
+        p.rect_stroke(rect, Rounding::same(15.0), Stroke::new(1.0_f32, Color32::from_rgba_unmultiplied(255, 255, 255, 36)));
     } else {
-        ui.painter().rect_filled(rect, Rounding::same(14.0), fill);
-        ui.painter().rect_stroke(rect, Rounding::same(14.0), Stroke::new(1.0_f32, BORDER));
+        let fill = if resp.hovered() {
+            Color32::from_rgba_unmultiplied(255, 255, 255, 14)
+        } else {
+            Color32::from_rgba_unmultiplied(255, 255, 255, 7)
+        };
+        p.rect_filled(rect, Rounding::same(15.0), fill);
+        p.rect_stroke(rect, Rounding::same(15.0), Stroke::new(1.0_f32, Color32::from_rgba_unmultiplied(255, 255, 255, 20)));
     }
     let text_color = if active { on_accent() } else if resp.hovered() { TEXT } else { MUTED };
-    ui.painter().galley(rect.center() - galley.size() / 2.0, galley, text_color);
+    p.galley(rect.center() - galley.size() / 2.0, galley, text_color);
     if resp.hovered() {
         ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
     }
@@ -3248,27 +3353,36 @@ fn toggle_switch(ui: &mut Ui, on: bool) -> bool {
 }
 
 fn stat_card(ui: &mut Ui, w: f32, title: &str, value: &str, unit: &str, accent: Color32, glyph: &str) {
-    ui.allocate_ui_with_layout(vec2(w, 108.0), Layout::top_down(Align::Min), |ui| {
-        card(ui, |ui| {
-            ui.set_min_size(vec2((w - 32.0).max(60.0), 78.0));
+    ui.allocate_ui_with_layout(vec2(w, 112.0), Layout::top_down(Align::Min), |ui| {
+        let frame = egui::Frame::none()
+            .fill(CARD)
+            .stroke(Stroke::new(1.0_f32, Color32::from_rgb(40, 44, 59)))
+            .rounding(Rounding::same(16.0))
+            .inner_margin(Margin::same(16.0));
+        let resp = frame.show(ui, |ui| {
+            ui.set_min_size(vec2((w - 32.0).max(60.0), 80.0));
             ui.horizontal(|ui| {
-                let (r, _) = ui.allocate_exact_size(vec2(26.0, 26.0), Sense::hover());
-                let bg = Color32::from_rgba_unmultiplied(accent.r(), accent.g(), accent.b(), 34);
-                ui.painter().rect_filled(r, Rounding::same(7.0), bg);
+                let (r, _) = ui.allocate_exact_size(vec2(30.0, 30.0), Sense::hover());
+                ui.painter().rect_filled(r, Rounding::same(9.0), alpha(accent, 34));
+                ui.painter().rect_stroke(r, Rounding::same(9.0), Stroke::new(1.0_f32, alpha(accent, 68)));
                 ui.painter().text(
                     r.center(),
                     Align2::CENTER_CENTER,
                     glyph,
-                    FontId::proportional(12.0),
+                    FontId::proportional(12.5),
                     accent,
                 );
-                ui.add_space(1.0);
+                ui.add_space(4.0);
                 ui.add(Label::new(RichText::new(title).size(11.5).color(MUTED)).truncate());
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    let (dot, _) = ui.allocate_exact_size(vec2(10.0, 10.0), Sense::hover());
+                    ui.painter().circle_filled(dot.center(), 2.5, accent);
+                });
             });
-            ui.add_space(8.0);
+            ui.add_space(9.0);
             ui.horizontal(|ui| {
                 ui.add(
-                    Label::new(RichText::new(value).size(23.0).color(TEXT).strong())
+                    Label::new(RichText::new(value).size(25.0).color(TEXT).strong())
                         .truncate(),
                 );
                 if !unit.is_empty() {
@@ -3276,6 +3390,13 @@ fn stat_card(ui: &mut Ui, w: f32, title: &str, value: &str, unit: &str, accent: 
                 }
             });
         });
+        // 卡片底部极淡的主题色进度线装饰
+        let r = resp.response.rect;
+        let line = Rect::from_min_size(
+            pos2(r.left() + 16.0, r.bottom() - 8.0),
+            vec2((r.width() - 32.0) * 0.32, 2.0),
+        );
+        ui.painter().rect_filled(line, Rounding::same(1.0), alpha(accent, 90));
     });
 }
 
