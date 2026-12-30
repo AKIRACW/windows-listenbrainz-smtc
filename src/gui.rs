@@ -25,14 +25,15 @@ use crate::stats::{self, DayBar, Range, RecentPlay, Summary};
 use crate::store::{self, Db, OutboxDetail};
 use crate::util;
 
-// ---------------- 配色（Windows 11 Fluent 深色中性色板） ----------------
-const BG: Color32 = Color32::from_rgb(32, 32, 32);
-const SIDEBAR: Color32 = Color32::from_rgb(26, 26, 26);
-const CARD: Color32 = Color32::from_rgb(43, 43, 43);
-const CARD2: Color32 = Color32::from_rgb(58, 58, 58);
-const BORDER_SOFT: Color32 = Color32::from_rgb(49, 49, 49);
+// ---------------- 配色（Windows 11 Fluent 深色 Mica 材质色板） ----------------
+// 主内容区与标题栏共用同一块深蓝灰 Mica 底色，窗口标题栏通过 DWM 强制设为相同颜色，避免出现上下两种材质
+const BG: Color32 = Color32::from_rgb(28, 32, 40);
+const SIDEBAR: Color32 = Color32::from_rgb(22, 26, 34);
+const CARD: Color32 = Color32::from_rgb(43, 47, 56);
+const CARD2: Color32 = Color32::from_rgb(58, 63, 75);
+const BORDER_SOFT: Color32 = Color32::from_rgb(54, 60, 72);
 const TEXT: Color32 = Color32::from_rgb(255, 255, 255);
-const MUTED: Color32 = Color32::from_rgb(166, 166, 166);
+const MUTED: Color32 = Color32::from_rgb(170, 175, 186);
 const BLUE: Color32 = Color32::from_rgb(110, 170, 250);
 const PURPLE: Color32 = Color32::from_rgb(180, 150, 250);
 const AMBER: Color32 = Color32::from_rgb(250, 200, 90);
@@ -66,10 +67,64 @@ fn alpha(c: Color32, a: u8) -> Color32 {
     Color32::from_rgba_unmultiplied(c.r(), c.g(), c.b(), a)
 }
 
-/// 主内容区背景：使用统一的 Windows 11 深色底，由 CentralPanel 整体铺满，
-/// 避免内容边距处出现与内层渐变不一致的接缝。
+/// 主内容区背景：与 Windows 11 标题栏一致的深色 Mica 材质底色，由 CentralPanel 整体铺满，
+/// 同时通过 DWM 把系统标题栏染成同一颜色，使标题栏与内容区呈现为一体化表面。
 fn background() -> Color32 {
     BG
+}
+
+/// Windows 11：让系统标题栏使用与主内容区相同的深色材质颜色（DWM caption color）。
+#[cfg(target_os = "windows")]
+fn apply_caption_material(cc: &eframe::CreationContext<'_>) {
+    use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+    use windows::Win32::Foundation::HWND;
+    use windows::Win32::Graphics::Dwm::{
+        DwmSetWindowAttribute, DWMWA_BORDER_COLOR, DWMWA_CAPTION_COLOR, DWMWA_TEXT_COLOR,
+        DWMWA_USE_IMMERSIVE_DARK_MODE,
+    };
+
+    let Ok(handle) = cc.window_handle() else {
+        return;
+    };
+    let RawWindowHandle::Win32(w) = handle.as_raw() else {
+        return;
+    };
+    let hwnd = HWND(w.hwnd.get() as *mut core::ffi::c_void);
+    // DWM COLORREF 为 0x00BBGGRR
+    let colorref = |c: Color32| -> u32 {
+        (c.r() as u32) | ((c.g() as u32) << 8) | ((c.b() as u32) << 16)
+    };
+    let dark = 1i32;
+    let caption = colorref(BG);
+    let text = colorref(TEXT);
+    let border = colorref(Color32::from_rgb(43, 47, 56));
+    unsafe {
+        // Windows 10 1809+：深色标题栏；Windows 11 22000+：标题栏 / 标题文字 / 边框颜色
+        let _ = DwmSetWindowAttribute(
+            hwnd,
+            DWMWA_USE_IMMERSIVE_DARK_MODE,
+            &dark as *const i32 as *const core::ffi::c_void,
+            std::mem::size_of::<i32>() as u32,
+        );
+        let _ = DwmSetWindowAttribute(
+            hwnd,
+            DWMWA_CAPTION_COLOR,
+            &caption as *const u32 as *const core::ffi::c_void,
+            std::mem::size_of::<u32>() as u32,
+        );
+        let _ = DwmSetWindowAttribute(
+            hwnd,
+            DWMWA_TEXT_COLOR,
+            &text as *const u32 as *const core::ffi::c_void,
+            std::mem::size_of::<u32>() as u32,
+        );
+        let _ = DwmSetWindowAttribute(
+            hwnd,
+            DWMWA_BORDER_COLOR,
+            &border as *const u32 as *const core::ffi::c_void,
+            std::mem::size_of::<u32>() as u32,
+        );
+    }
 }
 
 /// 全局字号缩放：微软雅黑在相同字号下视觉偏小，整体约放大 16%（大标题约 8%）。
@@ -211,6 +266,8 @@ impl App {
         set_accent(Color32::from_rgb(accent_rgb[0], accent_rgb[1], accent_rgb[2]));
         install_fonts(&cc.egui_ctx);
         install_visuals(&cc.egui_ctx);
+        #[cfg(target_os = "windows")]
+        apply_caption_material(&cc);
 
         let db = match store::open() {
             Ok(db) => db,
@@ -614,8 +671,8 @@ impl eframe::App for App {
                     .anchor(Align2::CENTER_BOTTOM, vec2(0.0, -24.0))
                     .show(ctx, |ui| {
                         egui::Frame::none()
-                            .fill(Color32::from_rgb(43, 43, 43))
-                            .stroke(Stroke::new(1.0_f32, Color32::from_rgb(78, 78, 78)))
+                            .fill(CARD)
+                            .stroke(Stroke::new(1.0_f32, Color32::from_rgb(78, 84, 98)))
                             .rounding(Rounding::same(8.0))
                             .inner_margin(Margin::symmetric(20.0, 10.0))
                             .show(ui, |ui| {
@@ -870,7 +927,7 @@ fn nav_item(ui: &mut Ui, page: Page, selected: bool) -> bool {
     } else if resp.hovered() {
         p.rect_filled(rect, Rounding::same(4.0), Color32::from_rgba_unmultiplied(255, 255, 255, 9));
     }
-    let color = if selected { TEXT } else { Color32::from_rgb(196, 196, 196) };
+    let color = if selected { TEXT } else { Color32::from_rgb(202, 208, 220) };
     let icon_rect = Rect::from_center_size(
         pos2(rect.left() + 24.0, rect.center().y),
         vec2(16.0, 16.0),
@@ -3241,12 +3298,12 @@ fn pill(ui: &mut Ui, text: &str, active: bool) -> bool {
         let fill = if resp.hovered() {
             Color32::from_rgba_unmultiplied(255, 255, 255, 12)
         } else {
-            Color32::from_rgb(43, 43, 43)
+            CARD
         };
         p.rect_filled(rect, Rounding::same(4.0), fill);
-        p.rect_stroke(rect, Rounding::same(4.0), Stroke::new(1.0_f32, Color32::from_rgb(68, 68, 68)));
+        p.rect_stroke(rect, Rounding::same(4.0), Stroke::new(1.0_f32, Color32::from_rgb(80, 87, 102)));
     }
-    let text_color = if active { accent() } else if resp.hovered() { TEXT } else { Color32::from_rgb(196, 196, 196) };
+    let text_color = if active { accent() } else if resp.hovered() { TEXT } else { Color32::from_rgb(205, 210, 220) };
     p.galley(rect.center() - galley.size() / 2.0, galley, text_color);
     if resp.hovered() {
         ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
@@ -3259,8 +3316,8 @@ fn toggle_switch(ui: &mut Ui, on: bool) -> bool {
     if on {
         ui.painter().rect_filled(rect, Rounding::same(11.0), accent());
     } else {
-        ui.painter().rect_filled(rect, Rounding::same(11.0), Color32::from_rgb(70, 70, 70));
-        ui.painter().rect_stroke(rect, Rounding::same(11.0), Stroke::new(1.0_f32, Color32::from_rgb(120, 120, 120)));
+        ui.painter().rect_filled(rect, Rounding::same(11.0), Color32::from_rgb(72, 79, 94));
+        ui.painter().rect_stroke(rect, Rounding::same(11.0), Stroke::new(1.0_f32, Color32::from_rgb(128, 135, 151)));
     }
     let cx = if on { rect.right() - 11.0 } else { rect.left() + 11.0 };
     let thumb = if on { Color32::WHITE } else { Color32::from_rgb(220, 220, 220) };
@@ -3753,8 +3810,8 @@ fn install_visuals(ctx: &egui::Context) {
     let mut v = egui::Visuals::dark();
     v.panel_fill = BG;
     v.window_fill = CARD;
-    v.extreme_bg_color = Color32::from_rgb(28, 28, 28);
-    v.faint_bg_color = Color32::from_rgb(38, 38, 38);
+    v.extreme_bg_color = Color32::from_rgb(24, 28, 35);
+    v.faint_bg_color = Color32::from_rgb(36, 41, 50);
     v.override_text_color = Some(TEXT);
     v.widgets.noninteractive.bg_stroke = Stroke::new(1.0_f32, BORDER_SOFT);
     v.widgets.noninteractive.rounding = Rounding::same(4.0);
@@ -3765,16 +3822,16 @@ fn install_visuals(ctx: &egui::Context) {
         &mut v.widgets.open,
     ] {
         w.rounding = Rounding::same(4.0);
-        w.bg_stroke = Stroke::new(1.0_f32, Color32::from_rgb(72, 72, 72));
+        w.bg_stroke = Stroke::new(1.0_f32, Color32::from_rgb(76, 83, 98));
     }
-    v.widgets.inactive.bg_fill = Color32::from_rgb(50, 50, 50);
-    v.widgets.inactive.weak_bg_fill = Color32::from_rgb(50, 50, 50);
+    v.widgets.inactive.bg_fill = Color32::from_rgb(49, 54, 65);
+    v.widgets.inactive.weak_bg_fill = Color32::from_rgb(49, 54, 65);
     v.widgets.inactive.fg_stroke = Stroke::new(1.0_f32, TEXT);
-    v.widgets.hovered.bg_fill = Color32::from_rgb(62, 62, 62);
-    v.widgets.hovered.weak_bg_fill = Color32::from_rgb(62, 62, 62);
-    v.widgets.hovered.bg_stroke = Stroke::new(1.0_f32, Color32::from_rgb(90, 90, 90));
-    v.widgets.active.bg_fill = Color32::from_rgb(70, 70, 70);
-    v.widgets.active.weak_bg_fill = Color32::from_rgb(70, 70, 70);
+    v.widgets.hovered.bg_fill = Color32::from_rgb(60, 67, 80);
+    v.widgets.hovered.weak_bg_fill = Color32::from_rgb(60, 67, 80);
+    v.widgets.hovered.bg_stroke = Stroke::new(1.0_f32, Color32::from_rgb(92, 100, 116));
+    v.widgets.active.bg_fill = Color32::from_rgb(68, 76, 91);
+    v.widgets.active.weak_bg_fill = Color32::from_rgb(68, 76, 91);
     v.selection.bg_fill = alpha(accent(), 70);
     v.selection.stroke = Stroke::new(1.0_f32, accent());
     ctx.set_visuals(v);

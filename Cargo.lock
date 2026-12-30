@@ -2838,13 +2838,14 @@ checksum = "f4e57b2aae53a240c62b65069a63eaf8d5fa747f5d0d8e670c5210a98847bce4"
 
 [[package]]
 name = "windows-listenbrainz-smtc"
-version = "0.6.4"
+version = "0.6.5"
 dependencies = [
  "anyhow",
  "chrono",
  "ctrlc",
  "eframe",
  "image",
+ "raw-window-handle 0.6.2",
  "rpassword",
  "rusqlite",
  "serde",

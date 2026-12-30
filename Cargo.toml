@@ -1,6 +1,6 @@
 [package]
 name = "windows-listenbrainz-smtc"
-version = "0.6.4"
+version = "0.6.5"
 edition = "2021"
 description = "Windows SMTC music playback statistics + ListenBrainz scrobbler with CLI and desktop GUI"
 
@@ -24,6 +24,7 @@ windows = { version = "0.59", features = [
     "Foundation_Collections",
     "Storage_Streams",
     "Win32_Foundation",
+    "Win32_Graphics_Dwm",
     "Win32_Graphics_Gdi",
     "Win32_System_Com",
     "Win32_System_ProcessStatus",
@@ -36,6 +37,7 @@ ctrlc = "3"
 eframe = { version = "0.28", default-features = false, features = ["glow", "default_fonts"] }
 image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp", "bmp", "gif"] }
 rpassword = "7"
+raw-window-handle = "0.6"
 rusqlite = { version = "0.32", features = ["bundled"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
