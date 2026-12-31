@@ -41,6 +41,17 @@ impl EngineShared {
         self.snapshots.read().map(|g| g.clone()).unwrap_or_default()
     }
 
+    /// 是否有会话正在播放（不克隆快照，供界面决定重绘频率）
+    pub fn any_playing(&self) -> bool {
+        self.snapshots
+            .read()
+            .map(|g| {
+                g.iter()
+                    .any(|s| s.status == crate::smtc::PlaybackStatus::Playing)
+            })
+            .unwrap_or(false)
+    }
+
     pub fn config(&self) -> Config {
         self.config.read().map(|g| g.clone()).unwrap_or_default()
     }

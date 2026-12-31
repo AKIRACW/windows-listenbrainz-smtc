@@ -1,6 +1,9 @@
-//! 桌面图形界面（eframe/egui 0.28）：按确认的设计稿实现「听歌统计」。
+//! 桌面图形界面（eframe/egui 0.28）：「听歌统计」。
 //!
-//! 页面：总览 / 播放记录 / 会话管理 / 上报队列 / ListenBrainz / 设置
+//! 布局（Argus 风格）：标题栏（图标 + 应用名 + 窗口按钮）→ 顶部 tab 栏
+//! （总览 / 播放记录 / 会话 / 上报队列 / ListenBrainz / 设置，Ctrl+1..6 切换）
+//! → 中间内容区 → 底部常驻播放条（封面 + 环形进度 + 曲目信息 + 监听状态
+//! + ListenBrainz 链接）。
 //! 后台引擎与 CLI `run` 共用 `engine` 模块，界面直接读取同一个 SQLite。
 
 use std::collections::HashMap;
@@ -10,11 +13,13 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use chrono::{Datelike, Local};
-use eframe::egui::{
+use egui::{
     self, Align, Align2, Color32, CursorIcon, FontData, FontDefinitions, FontFamily, FontId, Label,
     Layout, Margin, Painter, Pos2, Rect, RichText, Rounding, ScrollArea, Sense, Shape,
     Stroke, TextStyle, Ui, Vec2,
 };
+
+use egui_phosphor::regular as ph;
 
 use crate::autostart;
 use crate::config::{self, Config};
@@ -25,17 +30,21 @@ use crate::stats::{self, DayBar, Range, RecentPlay, Summary};
 use crate::store::{self, Db, OutboxDetail};
 use crate::util;
 
-// ---------------- 配色（Windows 11 Fluent 深色 Mica 材质色板） ----------------
-// 主内容区与标题栏共用同一块深蓝灰 Mica 底色，窗口标题栏通过 DWM 强制设为相同颜色，避免出现上下两种材质
-const BG: Color32 = Color32::from_rgb(28, 32, 40);
-const CARD: Color32 = Color32::from_rgb(43, 47, 56);
-const CARD2: Color32 = Color32::from_rgb(58, 63, 75);
-const BORDER_SOFT: Color32 = Color32::from_rgb(54, 60, 72);
-const TEXT: Color32 = Color32::from_rgb(255, 255, 255);
-const MUTED: Color32 = Color32::from_rgb(170, 175, 186);
-const BLUE: Color32 = Color32::from_rgb(110, 170, 250);
+// ---------------- 配色（Argus 风格深蓝灰） ----------------
+// 底 #232833 / 卡片 #262c38 / 边框 #343b4a / 强调蓝 #4cc3ff / 绿 #34d399 / 琥珀 #fbbf24。
+// 主内容区与标题栏共用同一块深蓝灰底色，窗口标题栏通过 DWM 强制设为相同颜色，避免出现上下两种材质。
+// 注意：用户在设置里选的主题强调色（accent()）仍用于开关、选中态等既有控件；
+// 上面的固定色只用于新框架的结构元素（tab 下划线、环形进度、图表、状态色），不覆盖用户设置。
+const BG: Color32 = Color32::from_rgb(35, 40, 51);
+const CARD: Color32 = Color32::from_rgb(38, 44, 56);
+const CARD2: Color32 = Color32::from_rgb(47, 54, 68);
+const BORDER_SOFT: Color32 = Color32::from_rgb(52, 59, 74);
+const TEXT: Color32 = Color32::from_rgb(238, 241, 246);
+const MUTED: Color32 = Color32::from_rgb(154, 163, 178);
+const BLUE: Color32 = Color32::from_rgb(76, 195, 255);
+const GREEN: Color32 = Color32::from_rgb(52, 211, 153);
 const PURPLE: Color32 = Color32::from_rgb(180, 150, 250);
-const AMBER: Color32 = Color32::from_rgb(250, 200, 90);
+const AMBER: Color32 = Color32::from_rgb(251, 191, 36);
 const RED: Color32 = Color32::from_rgb(248, 113, 113);
 
 /// 当前主题强调色（0xRRGGBB），由设置页实时修改。
@@ -77,22 +86,23 @@ fn alpha(c: Color32, a: u8) -> Color32 {
     Color32::from_rgba_unmultiplied(c.r(), c.g(), c.b(), a)
 }
 
-/// 主内容区背景：
-/// - 透明效果开启时由应用内磨砂亚克力材质铺底，面板本身保持透明（与侧栏共用同一背景）；
+/// 主内容区 / 面板背景：
+/// - 透明效果开启时使用半透明深蓝灰填充，透出 DWM Mica 系统背景
+///   （窗口视口为透明，清屏色 alpha 为 0，见 run() 与 clear_color()）；
 /// - 关闭时使用与标题栏一致的深蓝灰不透明底色。
 fn background() -> Color32 {
     if transparency_on() {
-        Color32::TRANSPARENT
+        Color32::from_rgba_unmultiplied(35, 40, 51, 178)
     } else {
         BG
     }
 }
 
 
-/// 卡片表面：透明模式下使用半透明磨砂层，透出亚克力背景的壁纸色彩。
+/// 卡片表面：透明模式下使用半透明填充，透出其下的 Mica 背景。
 fn card_fill() -> Color32 {
     if transparency_on() {
-        Color32::from_rgba_unmultiplied(46, 51, 62, 196)
+        Color32::from_rgba_unmultiplied(38, 44, 56, 196)
     } else {
         CARD
     }
@@ -101,13 +111,13 @@ fn card_fill() -> Color32 {
 /// 次级填充表面（输入框/标签/进度条轨道等）。
 fn card2_fill() -> Color32 {
     if transparency_on() {
-        Color32::from_rgba_unmultiplied(69, 76, 91, 218)
+        Color32::from_rgba_unmultiplied(52, 59, 74, 218)
     } else {
         CARD2
     }
 }
 
-/// 细边框：透明模式下改为低对比度的白色磨砂描边，避免深色硬线割裂。
+/// 细边框：透明模式下改为低对比度的白色描边，避免深色硬线割裂。
 fn border_soft() -> Color32 {
     if transparency_on() {
         Color32::from_rgba_unmultiplied(255, 255, 255, 26)
@@ -116,39 +126,10 @@ fn border_soft() -> Color32 {
     }
 }
 
-/// Windows 11：初始化窗口材质。透明效果开启时启用 DWM Mica 系统背景并把标题栏交还系统 Mica 着色；
-/// 关闭时使用不透明标题栏 + 内容区同色。返回实际是否启用了透明效果。
-#[cfg(target_os = "windows")]
-fn window_raw_handle(cc: &eframe::CreationContext<'_>) -> Option<isize> {
-    use raw_window_handle::{HasWindowHandle, RawWindowHandle};
-    let handle = cc.window_handle().ok()?;
-    let RawWindowHandle::Win32(w) = handle.as_raw() else {
-        return None;
-    };
-    Some(w.hwnd.get())
-}
-
-#[cfg(not(target_os = "windows"))]
-fn window_raw_handle(_cc: &eframe::CreationContext<'_>) -> Option<isize> {
-    None
-}
-
-#[cfg(target_os = "windows")]
-fn apply_window_material(cc: &eframe::CreationContext<'_>, transparent: bool) -> bool {
-    match window_raw_handle(cc) {
-        Some(raw) => apply_window_material_raw(raw as *mut core::ffi::c_void, transparent),
-        None => false,
-    }
-}
-
-#[cfg(not(target_os = "windows"))]
-fn apply_window_material(_cc: &eframe::CreationContext<'_>, _transparent: bool) -> bool {
-    false
-}
-
 /// 设置窗口材质（可在运行中切换透明效果时再次调用）。
-/// 透明效果开启时尝试启用 DWM Mica 标题栏；界面主体由应用内 Mica 壁纸材质渲染（兼容 OpenGL 窗口），
-/// 因此无论 DWM 是否支持 Mica，透明效果开关都可用。返回是否处于透明效果开启状态。
+/// 透明效果开启时启用 DWM Mica 系统背景；面板改用半透明填充透出 Mica
+/// （视口透明 + 清屏 alpha 0）。DWM 不支持 Mica 时退化为半透明深色底，
+/// 开关仍可用。返回是否处于透明效果开启状态。
 #[cfg(target_os = "windows")]
 fn apply_window_material_raw(raw: *mut core::ffi::c_void, transparent: bool) -> bool {
     use windows::Win32::Foundation::HWND;
@@ -173,7 +154,7 @@ fn apply_window_material_raw(raw: *mut core::ffi::c_void, transparent: bool) -> 
             std::mem::size_of::<i32>() as u32,
         );
         if transparent {
-            // Windows 11 22H2+：尝试 Mica 主窗口背景（标题栏跟随壁纸着色）
+            // Windows 11 22H2+：启用 Mica 主窗口背景（系统背景材质）
             let backdrop = DWMSBT_MAINWINDOW.0;
             let mica_ok = DwmSetWindowAttribute(
                 hwnd,
@@ -193,7 +174,7 @@ fn apply_window_material_raw(raw: *mut core::ffi::c_void, transparent: bool) -> 
                     );
                 }
             } else {
-                let caption = colorref(Color32::from_rgb(24, 29, 38));
+                let caption = colorref(BG);
                 let text = colorref(TEXT);
                 let _ = DwmSetWindowAttribute(
                     hwnd,
@@ -220,7 +201,7 @@ fn apply_window_material_raw(raw: *mut core::ffi::c_void, transparent: bool) -> 
         );
         let caption = colorref(BG);
         let text = colorref(TEXT);
-        let border = colorref(Color32::from_rgb(43, 47, 56));
+        let border = colorref(BORDER_SOFT);
         for (attr, value) in [
             (DWMWA_CAPTION_COLOR, caption),
             (DWMWA_TEXT_COLOR, text),
@@ -250,12 +231,16 @@ fn font_size(base: f32) -> f32 {
     }
 }
 
-/// 页面标题区块：Windows 11 设置页风格的大标题 + 说明文字。
+/// 页面标题区块：紧凑标题 + 同行说明文字（新框架下 tab 已标明当前页，标题不再占大块高度）。
 fn page_heading(ui: &mut Ui, _kicker: &str, title: &str, subtitle: &str) {
-    ui.vertical(|ui| {
-        ui.label(RichText::new(title).size(font_size(28.0)).color(TEXT).strong());
-        ui.add_space(3.0);
-        ui.label(RichText::new(subtitle).size(font_size(13.0)).color(MUTED));
+    ui.horizontal(|ui| {
+        ui.label(RichText::new(title).size(font_size(17.0)).color(TEXT).strong());
+        if !subtitle.is_empty() {
+            ui.add_space(6.0);
+            ui.add(
+                Label::new(RichText::new(subtitle).size(font_size(11.5)).color(MUTED)).truncate(),
+            );
+        }
     });
 }
 
@@ -289,7 +274,7 @@ impl Page {
         match self {
             Page::Overview => "总览",
             Page::History => "播放记录",
-            Page::Sessions => "会话管理",
+            Page::Sessions => "会话",
             Page::Outbox => "上报队列",
             Page::ListenBrainz => "ListenBrainz",
             Page::Settings => "设置",
@@ -299,30 +284,37 @@ impl Page {
 
 // ==================== 启动入口 ====================
 
-pub fn run() -> eframe::Result<()> {
+pub fn run() -> Result<(), String> {
+    // 首次运行新版时，把旧版项目目录下的配置/数据迁移到 %APPDATA%。
+    let _ = config::ensure_storage_migrated();
+    // 单实例互斥：与 CLI `run` 共用，避免同一首歌被重复记录/上报。
+    // 已有实例时把它的窗口带到前台（托盘常驻时双击图标的预期行为），然后退出。
+    // 守卫必须活到事件循环返回为止。
+    let _instance_guard = match crate::single_instance::acquire_engine() {
+        Ok(crate::single_instance::AcquireOutcome::Acquired(guard)) => Some(guard),
+        Ok(crate::single_instance::AcquireOutcome::AlreadyRunning) => {
+            crate::single_instance::activate_existing_gui_window();
+            return Ok(());
+        }
+        Err(e) => {
+            // 互斥锁创建失败时不阻断使用，但失去防重复保护。
+            crate::log::error(&format!("单实例检查失败，继续启动: {e:#}"));
+            None
+        }
+    };
     // 启动前的准备（配置文件/数据库）
     let _ = std::fs::create_dir_all(config::data_dir());
     if !config::config_path().exists() {
         let _ = Config::default().save();
     }
 
-    let options = eframe::NativeOptions {
-        viewport: egui::ViewportBuilder::default()
-            .with_inner_size([1440.0, 900.0])
-            .with_min_inner_size([1120.0, 700.0])
-            .with_title("听歌统计 · ListenBrainz SMTC")
-            .with_decorations(false)
-            .with_resizable(true)
-            .with_icon(Arc::new(build_app_icon())),
-        centered: true,
-        ..Default::default()
+    let options = crate::native::Options {
+        title: "听歌统计 · ListenBrainz SMTC".into(),
+        initial_size: (1440.0, 900.0),
+        min_size: Some((1120.0, 700.0)),
+        icon: Some(build_app_icon()),
     };
-
-    eframe::run_native(
-        "听歌统计",
-        options,
-        Box::new(|cc| Ok(Box::new(App::new(cc)))),
-    )
+    crate::native::run(options, move |ctx, hwnd| App::new(ctx, hwnd))
 }
 
 struct App {
@@ -332,10 +324,16 @@ struct App {
     startup_error: Option<String>,
 
     page: Page,
-    range: Range,
 
     last_refresh: Instant,
-    summary: Summary,
+    /// 今日汇总（总览四格统计用）
+    today_summary: Summary,
+    /// 播放记录页筛选文本（曲目/艺人/专辑/来源）
+    history_filter: String,
+    /// 播放记录页按日过滤（MM-DD，由总览趋势图点击柱子设置）
+    history_date_filter: Option<String>,
+    /// 下一帧把焦点给播放记录筛选框（Ctrl+F）
+    history_focus_pending: bool,
     recent: Vec<RecentPlay>,
     history: Vec<RecentPlay>,
     daily: Vec<DayBar>,
@@ -358,8 +356,6 @@ struct App {
     transparency: bool,
     /// 主窗口原生句柄（用于运行中切换 DWM 材质）
     window_raw: Option<isize>,
-    /// Mica 壁纸材质纹理（透明效果开启时作为窗口背景，半透明表面叠加其上）
-    acrylic_tex: Option<egui::TextureHandle>,
 
     // 系统托盘与窗口关闭行为
     tray: Option<tray_icon::TrayIcon>,
@@ -377,6 +373,11 @@ struct App {
     /// 当前展示的 ListenBrainz 数据的获取时间（Unix 秒），来自本地缓存或最新请求
     lb_fetched_at: Option<i64>,
 
+    /// 窗口上一帧是否最小化（检测最小化边沿，只在隐藏/最小化时回收工作集）
+    window_minimized: bool,
+    /// 本帧结束时把工作集还给系统（隐藏到托盘 / 最小化时置位）
+    trim_working_set_pending: bool,
+
     // 图片纹理缓存
     cover_texture: Option<egui::TextureHandle>,
     cover_key: Option<String>,
@@ -386,14 +387,17 @@ struct App {
 }
 
 impl App {
-    fn new(cc: &eframe::CreationContext<'_>) -> Self {
+    fn new(ctx: &egui::Context, hwnd: isize) -> Self {
         let cfg = Config::load_or_default();
         let accent_rgb = config::parse_hex_rgb(&cfg.accent_color).unwrap_or([52, 211, 153]);
         set_accent(Color32::from_rgb(accent_rgb[0], accent_rgb[1], accent_rgb[2]));
-        install_fonts(&cc.egui_ctx);
-        install_visuals(&cc.egui_ctx);
-        let window_raw = window_raw_handle(&cc);
-        let transparency = apply_window_material(&cc, cfg.transparency);
+        install_fonts(ctx);
+        install_visuals(ctx);
+        let window_raw = (hwnd != 0).then_some(hwnd);
+        let transparency = match window_raw {
+            Some(raw) => apply_window_material_raw(raw as *mut core::ffi::c_void, cfg.transparency),
+            None => false,
+        };
         set_transparency_enabled(transparency);
 
         let db = match store::open() {
@@ -442,9 +446,11 @@ impl App {
             engine,
             startup_error: None,
             page: Page::Overview,
-            range: Range::Today,
             last_refresh: Instant::now() - Duration::from_secs(10),
-            summary: Summary::default(),
+            today_summary: Summary::default(),
+            history_filter: String::new(),
+            history_date_filter: None,
+            history_focus_pending: false,
             recent: Vec::new(),
             history: Vec::new(),
             daily: Vec::new(),
@@ -463,7 +469,6 @@ impl App {
             accent_edit: accent_rgb,
             transparency,
             window_raw,
-            acrylic_tex: Some(build_acrylic_texture(&cc.egui_ctx)),
             tray,
             tray_error,
             exit_requested,
@@ -475,6 +480,8 @@ impl App {
             lb_loaded_for: None,
             lb_auto_loaded: false,
             lb_fetched_at: None,
+            window_minimized: false,
+            trim_working_set_pending: false,
             cover_texture: None,
             cover_key: None,
             app_icon_textures: HashMap::new(),
@@ -492,9 +499,11 @@ impl App {
             engine: None,
             startup_error: Some(msg),
             page: Page::Overview,
-            range: Range::Today,
             last_refresh: Instant::now() - Duration::from_secs(10),
-            summary: Summary::default(),
+            today_summary: Summary::default(),
+            history_filter: String::new(),
+            history_date_filter: None,
+            history_focus_pending: false,
             recent: Vec::new(),
             history: Vec::new(),
             daily: Vec::new(),
@@ -513,7 +522,6 @@ impl App {
             accent_edit: [52, 211, 153],
             transparency: false,
             window_raw: None,
-            acrylic_tex: None,
             tray: None,
             tray_error: None,
             exit_requested: Arc::new(AtomicBool::new(false)),
@@ -525,6 +533,8 @@ impl App {
             lb_loaded_for: None,
             lb_auto_loaded: false,
             lb_fetched_at: None,
+            window_minimized: false,
+            trim_working_set_pending: false,
             cover_texture: None,
             cover_key: None,
             app_icon_textures: HashMap::new(),
@@ -535,10 +545,10 @@ impl App {
     fn refresh(&mut self) {
         let today_start = Range::Today.start_ts();
         if let Ok(conn) = self.db.lock() {
-            self.summary = stats::summary(&conn, self.range).unwrap_or_default();
-            self.recent = stats::recent_plays(&conn, 6).unwrap_or_default();
+            self.today_summary = stats::summary(&conn, Range::Today).unwrap_or_default();
+            self.recent = stats::recent_plays(&conn, 8).unwrap_or_default();
             self.history = stats::recent_plays(&conn, 200).unwrap_or_default();
-            self.daily = stats::daily_activity(&conn, 7).unwrap_or_default();
+            self.daily = stats::daily_activity(&conn, 14).unwrap_or_default();
             self.outbox = store::outbox_details(&conn).unwrap_or_default();
             self.pending_count = store::outbox_count(&conn).unwrap_or(0);
             self.today_scrobbled = store::scrobbled_since(&conn, today_start).unwrap_or(0);
@@ -550,7 +560,7 @@ impl App {
     }
 
     /// 实时切换 DWM Mica 透明材质并保存配置
-    fn apply_transparency(&mut self, on: bool) {
+    fn apply_transparency(&mut self, _ctx: &egui::Context, on: bool) {
         if on {
             let ok = match self.window_raw {
                 Some(raw) => apply_window_material_raw(raw as *mut std::ffi::c_void, true),
@@ -571,14 +581,14 @@ impl App {
             self.save_config(
                 cfg,
                 Some(if on {
-                    "已开启透明效果（磨砂亚克力）"
+                    "已开启透明效果（Mica）"
                 } else {
                     "已关闭透明效果"
                 }),
             );
         } else {
             self.toast(if on {
-                "已开启透明效果（磨砂亚克力）"
+                "已开启透明效果（Mica）"
             } else {
                 "已关闭透明效果"
             });
@@ -776,13 +786,18 @@ impl App {
     }
 }
 
-impl eframe::App for App {
-    fn clear_color(&self, _visuals: &egui::Visuals) -> [f32; 4] {
-        // 窗口底层始终用不透明深色清屏，透明模式由应用内 Mica 壁纸材质绘制背景
-        BG.to_normalized_gamma_f32()
+impl crate::native::NativeApp for App {
+    fn clear_color(&self) -> [f32; 4] {
+        // 透明效果开启时清屏 alpha 为 0，半透明面板之下透出 DWM Mica；
+        // 关闭时用不透明深蓝灰清屏。
+        if transparency_on() {
+            [0.0, 0.0, 0.0, 0.0]
+        } else {
+            BG.to_normalized_gamma_f32()
+        }
     }
 
-    fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+    fn update(&mut self, ctx: &egui::Context) {
         if ctx.input(|i| i.viewport().close_requested())
             && self.shared.config().close_to_tray()
             && !self.exit_requested.load(Ordering::SeqCst)
@@ -790,68 +805,99 @@ impl eframe::App for App {
             // 关闭窗口时仅隐藏到系统托盘，后台统计继续运行
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
             ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
+            self.trim_working_set_pending = true;
         }
+        // 最小化边沿（任务栏/Win+D 等非标题栏按钮路径）：同样回收一次工作集
+        let minimized = ctx.input(|i| i.viewport().minimized.unwrap_or(false));
+        if minimized && !self.window_minimized {
+            self.trim_working_set_pending = true;
+        }
+        self.window_minimized = minimized;
         self.poll_background();
         apply_accent_visuals(ctx);
         if self.last_refresh.elapsed() >= Duration::from_millis(800) {
             self.last_refresh = Instant::now();
             self.refresh();
         }
-        ctx.request_repaint_after(Duration::from_millis(250));
+        // 重绘频率：播放中 250ms 保证底栏进度/状态及时（引擎本身也是 250ms 轮询）；
+        // 无播放时降到 1s（数据刷新随之约 1s 一次，足够）；最小化时 2s。
+        // 鼠标/键盘交互与 egui 动画会自行请求重绘，不受此间隔影响。
+        let repaint_after = if minimized {
+            Duration::from_secs(2)
+        } else if self.shared.any_playing() || self.lb_loading || self.token_checking {
+            Duration::from_millis(250)
+        } else {
+            Duration::from_secs(1)
+        };
+        ctx.request_repaint_after(repaint_after);
 
-        // 透明效果：先在整个窗口底层绘制 Mica 壁纸材质（模糊壁纸 + 深色着色），
-        // 透明效果：在各面板内容之前绘制磨砂亚克力背景（强模糊壁纸 + 深色着色 + 细颗粒磨砂），
-        // 侧栏与内容区共用同一背景完全融为一体，卡片再以半透明磨砂表面叠加其上。
-        let acrylic_tex = if self.transparency {
-            self.acrylic_tex.clone()
-        } else {
-            None
-        };
-        let sidebar_bg = if self.transparency {
-            Color32::TRANSPARENT
-        } else {
-            // 不透明模式下侧栏与内容区也使用同一底色，整个窗口是一块连续平面
-            BG
-        };
-        let central_bg = if self.transparency {
-            Color32::TRANSPARENT
-        } else {
-            BG
-        };
-        let title_bg = if self.transparency {
-            Color32::TRANSPARENT
-        } else {
-            BG
-        };
+        // 快捷键：Ctrl+1..6 切 tab，Ctrl+F 跳播放记录并聚焦筛选框。
+        // 输入框聚焦时不拦截（避免打字时误触；Ctrl+F 除外，它本就是聚焦动作）。
+        let (ctrl_num, ctrl_f) = ctx.input(|i| {
+            let num = [
+                egui::Key::Num1,
+                egui::Key::Num2,
+                egui::Key::Num3,
+                egui::Key::Num4,
+                egui::Key::Num5,
+                egui::Key::Num6,
+            ]
+            .iter()
+            .position(|k| i.modifiers.ctrl && i.key_pressed(*k));
+            (num, i.modifiers.ctrl && i.key_pressed(egui::Key::F))
+        });
+        if ctrl_f {
+            self.page = Page::History;
+            self.history_focus_pending = true;
+        } else if let Some(idx) = ctrl_num {
+            if !ctx.memory(|m| m.focused().is_some()) {
+                self.page = [
+                    Page::Overview,
+                    Page::History,
+                    Page::Sessions,
+                    Page::Outbox,
+                    Page::ListenBrainz,
+                    Page::Settings,
+                ][idx];
+                if self.page == Page::ListenBrainz {
+                    self.maybe_auto_load_lb();
+                }
+            }
+        }
 
-        // 自定义标题栏：无系统边框，和侧栏/内容区共用同一份亚克力背景，完全融为一体
+        // 各面板共用同一背景：透明模式下为半透明深蓝灰（透出 DWM Mica），
+        // 不透明模式下为实色底，整个窗口是一块连续平面，卡片再叠加其上。
+        let panel_bg = background();
+        let central_bg = panel_bg;
+        let title_bg = panel_bg;
+
+        // 自定义标题栏（约 32px）：应用图标 + 名称 + 窗口按钮，无搜索框
         egui::TopBottomPanel::top("titlebar")
-            .exact_height(44.0)
+            .exact_height(32.0)
             .show_separator_line(false)
             .frame(egui::Frame::none().fill(title_bg))
             .show(ctx, |ui| {
-                if let Some(tex) = &acrylic_tex {
-                    paint_acrylic_panel(ui, tex);
-                }
                 self.title_bar(ui);
             });
         handle_window_resize(ctx);
 
-        // 侧边栏
-        egui::SidePanel::left("sidebar")
-            .resizable(false)
+        // 顶部 tab 栏（约 32px）：功能切换，选中项底部强调色下划线
+        egui::TopBottomPanel::top("tabbar")
+            .exact_height(32.0)
             .show_separator_line(false)
-            .exact_width(228.0)
-            .frame(
-                egui::Frame::none()
-                    .fill(sidebar_bg)
-                    .inner_margin(Margin::symmetric(12.0, 16.0)),
-            )
+            .frame(egui::Frame::none().fill(panel_bg))
             .show(ctx, |ui| {
-                if let Some(tex) = &acrylic_tex {
-                    paint_acrylic_panel(ui, tex);
-                }
-                self.sidebar(ui);
+                self.tab_bar(ui);
+            });
+
+        // 底部常驻播放条（约 48px）：正在播放只在这里显示，所有 tab 可见。
+        // 必须在 CentralPanel 之前声明，内容区才会给它让出高度。
+        egui::TopBottomPanel::bottom("now_playing_bar")
+            .exact_height(48.0)
+            .show_separator_line(false)
+            .frame(egui::Frame::none().fill(panel_bg))
+            .show(ctx, |ui| {
+                self.bottom_bar(ui);
             });
 
         if self.page == Page::ListenBrainz {
@@ -863,12 +909,9 @@ impl eframe::App for App {
             .frame(
                 egui::Frame::none()
                     .fill(central_bg)
-                    .inner_margin(Margin::symmetric(28.0, 22.0)),
+                    .inner_margin(Margin::symmetric(16.0, 12.0)),
             )
             .show(ctx, |ui| {
-                if let Some(tex) = &acrylic_tex {
-                    paint_acrylic_panel(ui, tex);
-                }
                 if let Some(err) = self.startup_error.clone() {
                     card(ui, |ui| {
                         ui.colored_label(RED, err);
@@ -889,7 +932,7 @@ impl eframe::App for App {
         if let Some((msg, at)) = self.toast.clone() {
             if at.elapsed() < Duration::from_secs(3) {
                 egui::Area::new(egui::Id::new("toast"))
-                    .anchor(Align2::CENTER_BOTTOM, vec2(0.0, -24.0))
+                    .anchor(Align2::CENTER_BOTTOM, vec2(0.0, -60.0))
                     .show(ctx, |ui| {
                         egui::Frame::none()
                             .fill(card_fill())
@@ -904,9 +947,16 @@ impl eframe::App for App {
                 self.toast = None;
             }
         }
+
+        // 隐藏到托盘/最小化后把工作集还给系统（只在事件帧执行一次，不逐帧调用）。
+        // 页面在恢复显示时按需调回，代价是恢复瞬间少量缺页。
+        if self.trim_working_set_pending {
+            self.trim_working_set_pending = false;
+            trim_working_set();
+        }
     }
 
-    fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
+    fn on_exit(&mut self) {
         self.tray = None;
         if let Some(h) = self.engine.take() {
             h.stop();
@@ -959,38 +1009,11 @@ fn handle_window_resize(ctx: &egui::Context) {
     }
 }
 
-/// 在面板内容之前铺一层磨砂亚克力背景（按面板在窗口中的位置映射纹理 UV），
-/// 再叠加深色着色。侧栏与主内容使用同一份背景参数，因此二者完全融为一体。
-fn paint_acrylic_panel(ui: &Ui, tex: &egui::TextureHandle) {
-    let rect = ui.clip_rect();
-    let screen = ui.ctx().screen_rect();
-    if screen.width() <= 1.0 || screen.height() <= 1.0 || rect.width() <= 1.0 {
-        return;
-    }
-    let uv = Rect::from_min_max(
-        pos2(
-            (rect.min.x - screen.min.x) / screen.width(),
-            (rect.min.y - screen.min.y) / screen.height(),
-        ),
-        pos2(
-            (rect.max.x - screen.min.x) / screen.width(),
-            (rect.max.y - screen.min.y) / screen.height(),
-        ),
-    );
-    let p = ui.painter();
-    p.image(tex.id(), rect, uv, Color32::WHITE);
-    p.rect_filled(
-        rect,
-        Rounding::ZERO,
-        Color32::from_rgba_unmultiplied(18, 22, 30, 122),
-    );
-}
-
-// ==================== 侧边栏 ====================
+// ==================== 标题栏 / tab 栏 / 底栏 ====================
 
 impl App {
     /// 自定义一体化标题栏：绘制品牌标识与窗口控制按钮，空白区域可拖动/双击最大化。
-    /// 背景已由 TopBottomPanel 先绘制（与侧栏、内容区同一份材质），此处只负责内容。
+    /// 背景已由 TopBottomPanel 先绘制（与 tab 栏、内容区、底栏同一份材质），此处只负责内容。
     fn title_bar(&mut self, ui: &mut Ui) {
         let rect = ui.max_rect();
         let ctx = ui.ctx().clone();
@@ -1012,23 +1035,16 @@ impl App {
 
         let p = ui.painter();
         let logo = Rect::from_min_size(
-            pos2(rect.left() + 16.0, rect.center().y - 11.0),
-            vec2(22.0, 22.0),
+            pos2(rect.left() + 12.0, rect.center().y - 9.0),
+            vec2(18.0, 18.0),
         );
         draw_logo(p, logo);
         p.text(
-            pos2(logo.right() + 10.0, rect.center().y),
+            pos2(logo.right() + 8.0, rect.center().y),
             Align2::LEFT_CENTER,
             "听歌统计",
-            FontId::proportional(font_size(13.5)),
+            FontId::proportional(font_size(12.5)),
             TEXT,
-        );
-        p.text(
-            pos2(rect.left() + 130.0, rect.center().y + 1.0),
-            Align2::LEFT_CENTER,
-            "ListenBrainz · SMTC",
-            FontId::proportional(font_size(9.5)),
-            MUTED,
         );
 
         // 窗口控制按钮：最小化 / 最大化（还原） / 关闭
@@ -1084,7 +1100,10 @@ impl App {
             }
             if resp.clicked() {
                 match *kind {
-                    "min" => ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(true)),
+                    "min" => {
+                        ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(true));
+                        self.trim_working_set_pending = true;
+                    }
                     "max" => {
                         ctx.send_viewport_cmd(egui::ViewportCommand::Maximized(!maximized))
                     }
@@ -1094,581 +1113,84 @@ impl App {
         }
     }
 
-    fn sidebar(&mut self, ui: &mut Ui) {
-        // 侧栏与主内容共用同一份背景（标题栏 / 侧栏 / 内容区一体），无分割线也无独立底色
-        ui.add_space(2.0);
-
-        // 导航：平面列表 + 左侧主题色短指示条（WinUI NavigationView）
-        let top_pages = [Page::Overview, Page::History, Page::Sessions, Page::Outbox, Page::ListenBrainz];
-        for page in top_pages {
-            let selected = self.page == page;
-            if nav_item(ui, page, selected) {
-                self.page = page;
-                if page == Page::ListenBrainz {
-                    self.maybe_auto_load_lb();
-                }
-            }
-        }
-        ui.add_space(10.0);
-        let selected = self.page == Page::Settings;
-        if nav_item(ui, Page::Settings, selected) {
-            self.page = Page::Settings;
-        }
-
-        // 底部状态区
-        ui.with_layout(Layout::bottom_up(Align::Min), |ui| {
-            let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 30.0), Sense::hover());
-            let dot = pos2(rect.left() + 8.0, rect.center().y);
-            ui.painter().circle_filled(dot, 3.5, accent());
-            ui.painter().text(
-                pos2(dot.x + 10.0, rect.center().y),
-                Align2::LEFT_CENTER,
-                "正在监听 SMTC",
-                FontId::proportional(font_size(12.0)),
-                Color32::from_rgb(205, 205, 205),
-            );
-            ui.painter().text(
-                pos2(rect.right() - 2.0, rect.center().y),
-                Align2::RIGHT_CENTER,
-                format!("v{}", env!("CARGO_PKG_VERSION")),
-                FontId::proportional(font_size(10.0)),
-                Color32::from_rgb(118, 118, 118),
-            );
-            ui.add_space(6.0);
-            // 在 bottom_up 布局里用独立的 top_down 子布局承载卡片：
-            // 既固定了卡片所在区域（不会盖住状态行），又保证卡片内部按“封面信息在上、进度条在下”排列
-            let card_h = 102.0;
-            ui.allocate_ui_with_layout(
-                vec2(ui.available_width(), card_h),
-                Layout::top_down(Align::Min),
-                |ui| {
-                    self.sidebar_now_playing(ui);
-                },
-            );
-        });
-    }
-
-    /// 侧栏底部「正在播放」小卡片：封面、曲名、艺人、状态与进度
-    fn sidebar_now_playing(&mut self, ui: &mut Ui) {
-        let width = ui.available_width();
-        let content_w = (width - 20.0).max(100.0);
-        let snaps = self.shared.snapshots();
-        let current = snaps
-            .iter()
-            .filter(|s| s.meta.as_ref().map(|m| m.is_valid()).unwrap_or(false))
-            .max_by_key(|s| if s.status == PlaybackStatus::Playing { 1 } else { 0 })
-            .cloned();
-
-        let frame_resp = egui::Frame::none()
-            .fill(card_fill())
-            .stroke(Stroke::new(1.0_f32, border_soft()))
-            .rounding(Rounding::same(8.0))
-            .inner_margin(Margin::same(10.0));
-        let frame_resp = frame_resp
-            .show(ui, |ui| {
-                ui.set_width(content_w);
-                if let Some(s) = &current {
-                    let meta = s.meta.as_ref().unwrap();
-                    let is_playing = s.status == PlaybackStatus::Playing;
-                    let accent = if is_playing { accent() } else { AMBER };
-                    ui.horizontal(|ui| {
-                        let (art, _) = ui.allocate_exact_size(vec2(42.0, 42.0), Sense::hover());
-                        let mut drew_cover = false;
-                        if let Some(img) = &s.cover {
-                            let key = format!(
-                                "{}|{}|{}",
-                                s.key,
-                                meta.key(),
-                                Arc::as_ptr(&img.rgba) as usize
-                            );
-                            if self.cover_key.as_deref() != Some(key.as_str()) {
-                                let color_img = egui::ColorImage::from_rgba_unmultiplied(
-                                    [img.width as usize, img.height as usize],
-                                    &img.rgba,
-                                );
-                                self.cover_texture = Some(ui.ctx().load_texture(
-                                    key.clone(),
-                                    color_img,
-                                    egui::TextureOptions::LINEAR,
-                                ));
-                                self.cover_key = Some(key);
-                            }
-                            if let Some(tex) = &self.cover_texture {
-                                draw_texture_rounded(
-                                    ui.painter(),
-                                    art,
-                                    tex.id(),
-                                    img.width,
-                                    img.height,
-                                    8.0,
-                                    card_fill(),
-                                );
-                                drew_cover = true;
-                            }
-                        }
-                        if !drew_cover {
-                            draw_album_placeholder(ui.painter(), art);
-                        }
-                        ui.add_space(8.0);
-                        ui.vertical(|ui| {
-                            ui.add_space(1.0);
-                            ui.add(
-                                Label::new(
-                                    RichText::new(&meta.title)
-                                        .size(font_size(12.5))
-                                        .color(TEXT)
-                                        .strong(),
-                                )
-                                .truncate(),
-                            );
-                            let artist = if meta.artist.is_empty() {
-                                "未知艺人"
-                            } else {
-                                meta.artist.as_str()
-                            };
-                            ui.add(Label::new(RichText::new(artist).size(font_size(10.5)).color(MUTED)).truncate());
-                            ui.add_space(2.0);
-                            ui.horizontal(|ui| {
-                                let (dot, _) = ui.allocate_exact_size(vec2(8.0, 10.0), Sense::hover());
-                                ui.painter().circle_filled(dot.center(), 3.0, accent);
-                                ui.add(Label::new(
-                                    RichText::new(if is_playing { "正在播放" } else { "已暂停" })
-                                        .size(font_size(9.5))
-                                        .color(accent),
-                                ));
-                                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                    let dur = s.duration_ms.max(0);
-                                    let time = if dur > 0 {
-                                        format!(
-                                            "{} / {}",
-                                            util::fmt_ms(s.position_ms),
-                                            util::fmt_ms(dur)
-                                        )
-                                    } else {
-                                        util::fmt_ms(s.position_ms)
-                                    };
-                                    ui.add(Label::new(RichText::new(time).size(font_size(9.0)).color(MUTED)).truncate());
-                                });
-                            });
-                        });
-                    });
-                    ui.add_space(7.0);
-                    let dur = s.duration_ms.max(0);
-                    let frac = if dur > 0 {
-                        (s.position_ms as f32 / dur as f32).clamp(0.0, 1.0)
-                    } else {
-                        0.0
-                    };
-                    let (bar, _) = ui.allocate_exact_size(vec2(ui.available_width(), 3.0), Sense::hover());
-                    ui.painter().rect_filled(bar, Rounding::same(1.5), card2_fill());
-                    let fw = bar.width() * frac;
-                    if fw > 1.0 {
-                        ui.painter().rect_filled(
-                            Rect::from_min_size(bar.min, vec2(fw, bar.height())),
-                            Rounding::same(1.5),
-                            accent,
-                        );
-                    }
-                } else {
-                    ui.horizontal(|ui| {
-                        let (art, _) = ui.allocate_exact_size(vec2(42.0, 42.0), Sense::hover());
-                        draw_album_placeholder(ui.painter(), art);
-                        ui.add_space(8.0);
-                        ui.vertical(|ui| {
-                            ui.add_space(4.0);
-                            ui.add(Label::new(RichText::new("暂无播放").size(font_size(12.0)).color(MUTED)).truncate());
-                            ui.add(
-                                Label::new(
-                                    RichText::new("等待音乐播放")
-                                        .size(font_size(10.0))
-                                        .color(Color32::from_rgb(100, 110, 128)),
-                                )
-                                .truncate(),
-                            );
-                        });
-                    });
-                }
-            });
-        let resp = frame_resp.response.interact(Sense::click());
-        if resp.hovered() {
-            ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
-        }
-        if resp.clicked() {
-            self.page = Page::Overview;
-        }
-    }
-}
-
-fn nav_item(ui: &mut Ui, page: Page, selected: bool) -> bool {
-    let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 40.0), Sense::click());
-    let p = ui.painter();
-    if selected {
-        // WinUI NavigationView：中性选中底色 + 左侧主题色短指示条（透明模式下更轻的磨砂高亮，避免形成独立侧栏块）
-        let sel_bg = if transparency_on() {
-            Color32::from_rgba_unmultiplied(255, 255, 255, 22)
-        } else {
-            CARD
-        };
-        p.rect_filled(rect, Rounding::same(4.0), sel_bg);
-        let bar = Rect::from_min_size(
-            pos2(rect.left() + 1.0, rect.center().y - 8.0),
-            vec2(3.0, 16.0),
+    /// 顶部 tab 栏：六个功能页横排切换，选中项底部强调色下划线；右侧刷新与版本号。
+    fn tab_bar(&mut self, ui: &mut Ui) {
+        let rect = ui.max_rect();
+        // tab 栏底部分隔线
+        ui.painter().line_segment(
+            [pos2(rect.left(), rect.bottom() - 0.5), pos2(rect.right(), rect.bottom() - 0.5)],
+            Stroke::new(1.0_f32, border_soft()),
         );
-        p.rect_filled(bar, Rounding::same(1.5), accent());
-    } else if resp.hovered() {
-        p.rect_filled(rect, Rounding::same(4.0), Color32::from_rgba_unmultiplied(255, 255, 255, 9));
-    }
-    let color = if selected { TEXT } else { Color32::from_rgb(202, 208, 220) };
-    let icon_rect = Rect::from_center_size(
-        pos2(rect.left() + 24.0, rect.center().y),
-        vec2(16.0, 16.0),
-    );
-    draw_nav_icon(p, icon_rect, page, color);
-    p.text(
-        pos2(rect.left() + 44.0, rect.center().y),
-        Align2::LEFT_CENTER,
-        page.label(),
-        FontId::proportional(font_size(14.0)),
-        color,
-    );
-    if resp.hovered() {
-        ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
-    }
-    resp.clicked()
-}
-
-fn draw_nav_icon(p: &Painter, r: Rect, page: Page, color: Color32) {
-    let s = Stroke::new(1.7_f32, color);
-    let l = r.left();
-    let t = r.top();
-    let w = r.width();
-    let h = r.height();
-    match page {
-        Page::Overview => {
-            let gap = 2.5;
-            let bw = (w - gap) / 2.0;
-            let bh = (h - gap) / 2.0;
-            for (i, j) in [(0, 0), (1, 0), (0, 1), (1, 1)] {
-                let cell = Rect::from_min_size(
-                    pos2(l + i as f32 * (bw + gap), t + j as f32 * (bh + gap)),
-                    vec2(bw, bh),
-                );
-                p.rect_stroke(cell, Rounding::same(1.5), s);
-            }
-        }
-        Page::History => {
-            let c = r.center();
-            p.circle_stroke(c, w * 0.42, s);
-            p.line_segment([c, pos2(c.x, c.y - h * 0.26)], s);
-            p.line_segment([c, pos2(c.x + w * 0.22, c.y + h * 0.06)], s);
-        }
-        Page::Sessions => {
-            for (i, y) in [0.22f32, 0.5, 0.78].iter().enumerate() {
-                let cy = t + h * y;
-                p.circle_filled(pos2(l + 2.0, cy), 1.6, color);
-                let end = if i == 1 { l + w * 0.72 } else { l + w };
-                p.line_segment([pos2(l + 6.0, cy), pos2(end, cy)], s);
-            }
-        }
-        Page::Outbox => {
-            let tray = [
-                pos2(l + w * 0.08, t + h * 0.58),
-                pos2(l + w * 0.08, t + h * 0.92),
-                pos2(l + w * 0.92, t + h * 0.92),
-                pos2(l + w * 0.92, t + h * 0.58),
-            ];
-            p.add(Shape::line(tray.to_vec(), s));
-            let cx = r.center().x;
-            p.line_segment([pos2(cx, t + h * 0.62), pos2(cx, t + h * 0.04)], s);
-            p.add(Shape::line(
-                vec![
-                    pos2(cx - w * 0.18, t + h * 0.22),
-                    pos2(cx, t + h * 0.04),
-                    pos2(cx + w * 0.18, t + h * 0.22),
-                ],
-                s,
-            ));
-        }
-        Page::ListenBrainz => {
-            // 竖直二分六边形 + 左耳机/右节点
-            let cx = r.center().x;
-            let cy = r.center().y;
-            let hw = w * 0.46;
-            let hex = vec![
-                pos2(cx, cy - h * 0.5),
-                pos2(cx + hw, cy - h * 0.25),
-                pos2(cx + hw, cy + h * 0.25),
-                pos2(cx, cy + h * 0.5),
-                pos2(cx - hw, cy + h * 0.25),
-                pos2(cx - hw, cy - h * 0.25),
-                pos2(cx, cy - h * 0.5),
-            ];
-            p.add(Shape::line(hex, s));
-            p.line_segment([pos2(cx, cy - h * 0.5), pos2(cx, cy + h * 0.5)], s);
-            p.circle_filled(pos2(cx - hw * 0.45, cy), 1.4, color);
-            p.circle_filled(pos2(cx + hw * 0.42, cy - h * 0.12), 1.4, color);
-            p.circle_filled(pos2(cx + hw * 0.42, cy + h * 0.14), 1.4, color);
-        }
-        Page::Settings => {
-            let c = r.center();
-            p.circle_stroke(c, w * 0.22, s);
-            for i in 0..8 {
-                let a = i as f32 * std::f32::consts::TAU / 8.0;
-                let d = vec2(a.cos(), a.sin());
-                p.line_segment([c + d * (w * 0.30), c + d * (w * 0.44)], s);
-            }
-        }
-    }
-}
-
-fn draw_logo(p: &Painter, rect: Rect) {
-    // 黑底圆角方形
-    let outer = rect.shrink(1.0);
-    p.rect_filled(outer, Rounding::same(11.0), Color32::from_rgb(8, 9, 12));
-    p.rect_stroke(outer, Rounding::same(11.0), Stroke::new(1.0_f32, Color32::from_rgb(32, 36, 46)));
-    let c = outer.center();
-    let u = outer.width() / 40.0;
-
-    let cyan = Color32::from_rgb(34, 211, 238);
-    let blue = Color32::from_rgb(59, 130, 246);
-    let purple = Color32::from_rgb(168, 85, 247);
-
-    // 两根均衡器竖条
-    let b1 = Rect::from_min_size(pos2(c.x - 10.0 * u, c.y + 0.0 * u), vec2(4.0 * u, 9.5 * u));
-    p.rect_filled(b1, Rounding::same(2.0 * u), cyan);
-    let b2 = Rect::from_min_size(pos2(c.x - 4.0 * u, c.y - 4.5 * u), vec2(4.0 * u, 14.0 * u));
-    p.rect_filled(b2, Rounding::same(2.0 * u), blue);
-
-    // 音符头（紫）+ 竖杆（蓝紫渐变）+ 旗
-    let head = pos2(c.x + 6.0 * u, c.y + 5.5 * u);
-    p.circle_filled(head, 4.2 * u, purple);
-    let stem_top = pos2(c.x + 9.3 * u, c.y - 9.5 * u);
-    let stem_bottom = pos2(c.x + 9.3 * u, c.y + 5.5 * u);
-    let steps = 10;
-    for i in 0..steps {
-        let t0 = i as f32 / steps as f32;
-        let t1 = (i + 1) as f32 / steps as f32;
-        let a = stem_bottom + (stem_top - stem_bottom) * t0;
-        let b = stem_bottom + (stem_top - stem_bottom) * t1;
-        p.line_segment([a, b], Stroke::new(2.4 * u, lerp_color(purple, blue, t0)));
-    }
-    // 旗（向右下弯）
-    let flag = vec![
-        stem_top,
-        pos2(c.x + 11.5 * u, c.y - 8.0 * u),
-        pos2(c.x + 12.6 * u, c.y - 5.2 * u),
-    ];
-    p.add(Shape::line(flag, Stroke::new(2.2 * u, blue)));
-}
-
-fn lerp_color(a: Color32, b: Color32, t: f32) -> Color32 {
-    let t = t.clamp(0.0, 1.0);
-    let f = |x: u8, y: u8| -> u8 { (x as f32 + (y as f32 - x as f32) * t).round() as u8 };
-    Color32::from_rgb(f(a.r(), b.r()), f(a.g(), b.g()), f(a.b(), b.b()))
-}
-
-// ==================== 总览页 ====================
-
-impl App {
-    fn page_overview(&mut self, ui: &mut Ui) {
-        let summary = self.summary.clone();
-        let range = self.range;
-
-        // 顶部标题 + 范围筛选
-        let now = Local::now();
-        let wd = ["周一", "周二", "周三", "周四", "周五", "周六", "周日"]
-            [now.weekday().num_days_from_monday() as usize];
-        let date_text = format!("{} · {} · 实时同步本地播放与 ListenBrainz 数据", now.format("%Y年%m月%d日"), wd);
+        let pages = [
+            Page::Overview,
+            Page::History,
+            Page::Sessions,
+            Page::Outbox,
+            Page::ListenBrainz,
+            Page::Settings,
+        ];
+        let mut clicked: Option<Page> = None;
+        let mut refresh = false;
         ui.horizontal(|ui| {
-            page_heading(ui, "OVERVIEW", "总览", &date_text);
+            ui.spacing_mut().item_spacing.x = 4.0;
+            ui.add_space(8.0);
+            for page in pages {
+                if tab_item(ui, page, self.page == page) {
+                    clicked = Some(page);
+                }
+            }
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                for (r, label) in [
-                    (Range::All, "全部"),
-                    (Range::Month, "近30天"),
-                    (Range::Week, "近7天"),
-                    (Range::Today, "今日"),
-                ] {
-                    if pill(ui, label, range_matches(range, r)) {
-                        self.range = r;
-                        self.last_refresh = Instant::now() - Duration::from_secs(10);
-                    }
+                ui.add_space(10.0);
+                ui.label(
+                    RichText::new(format!("v{}", env!("CARGO_PKG_VERSION")))
+                        .size(font_size(10.0))
+                        .color(Color32::from_rgb(118, 128, 145)),
+                );
+                if pill(ui, &format!("{} 刷新", ph::ARROW_CLOCKWISE), false) {
+                    refresh = true;
                 }
             });
         });
-        ui.add_space(12.0);
-
-        ScrollArea::vertical()
-            .auto_shrink([false, false])
-            .show(ui, |ui| {
-                // ---- 4 张统计卡片 ----
-                let gap = 12.0;
-                let total_w = ui.available_width();
-                let cw = ((total_w - gap * 3.0) / 4.0).max(120.0);
-                ui.horizontal(|ui| {
-                    ui.spacing_mut().item_spacing.x = gap;
-                    stat_card(ui, cw, "有效播放", &summary.valid_plays.to_string(), "次", accent(), "播");
-                    stat_card(
-                        ui,
-                        cw,
-                        "聆听时长",
-                        &fmt_hours_minutes(summary.total_ms),
-                        "",
-                        BLUE,
-                        "时",
-                    );
-                    stat_card(ui, cw, "独立曲目", &summary.tracks.to_string(), "首", PURPLE, "曲");
-                    stat_card(ui, cw, "独立艺人", &summary.artists.to_string(), "位", AMBER, "人");
-                });
-                ui.add_space(12.0);
-
-                // ---- 第二行：正在播放 + 会话统计开关 ----
-                let right_w = 340.0;
-                let left_w = (ui.available_width() - right_w - gap).max(360.0);
-                ui.horizontal_top(|ui| {
-                    ui.spacing_mut().item_spacing.x = gap;
-                    ui.allocate_ui_with_layout(
-                        vec2(left_w, 190.0),
-                        Layout::top_down(Align::Min),
-                        |ui| {
-                            ui.set_min_width(left_w);
-                            self.now_playing_card(ui, left_w);
-                        },
-                    );
-                    ui.allocate_ui_with_layout(
-                        vec2(right_w, 190.0),
-                        Layout::top_down(Align::Min),
-                        |ui| {
-                            ui.set_min_width(right_w);
-                            self.session_switch_card(ui, right_w);
-                        },
-                    );
-                });
-                ui.add_space(12.0);
-
-                // ---- 第三行：趋势图 + ListenBrainz 状态 ----
-                let lb_w = 340.0;
-                let chart_w = (ui.available_width() - lb_w - gap).max(360.0);
-                let daily = self.daily.clone();
-                ui.horizontal_top(|ui| {
-                    ui.spacing_mut().item_spacing.x = gap;
-                    ui.allocate_ui_with_layout(
-                        vec2(chart_w, 232.0),
-                        Layout::top_down(Align::Min),
-                        |ui| {
-                            ui.set_min_width(chart_w);
-                            card(ui, |ui| {
-                                ui.set_min_size(vec2(chart_w - 32.0, 200.0));
-                                let total: i64 = daily.iter().map(|d| d.ms).sum();
-                                ui.horizontal(|ui| {
-                                    ui.label(RichText::new("近 7 天聆听趋势").size(font_size(15.0)).color(TEXT).strong());
-                                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                        ui.label(
-                                            RichText::new(format!("总计 {}", util::fmt_ms(total)))
-                                                .size(font_size(11.5))
-                                                .color(MUTED),
-                                        );
-                                    });
-                                });
-                                ui.add_space(8.0);
-                                let w = ui.available_width();
-                                trend_chart(ui, &daily, w, 158.0);
-                            });
-                        },
-                    );
-                    ui.allocate_ui_with_layout(
-                        vec2(lb_w, 232.0),
-                        Layout::top_down(Align::Min),
-                        |ui| {
-                            ui.set_min_width(lb_w);
-                            self.lb_status_card(ui, lb_w);
-                        },
-                    );
-                });
-                ui.add_space(12.0);
-
-                // ---- 第四行：最近播放 ----
-                let recent = self.recent.clone();
-                card(ui, |ui| {
-                    ui.set_min_width(ui.available_width());
-                    ui.horizontal(|ui| {
-                        ui.label(RichText::new("最近播放").size(font_size(15.0)).color(TEXT).strong());
-                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                            if ui
-                                .add(
-                                    egui::Label::new(
-                                        RichText::new("查看全部 →").size(font_size(11.5)).color(accent()),
-                                    )
-                                    .sense(Sense::click()),
-                                )
-                                .clicked()
-                            {
-                                self.page = Page::History;
-                            }
-                        });
-                    });
-                    ui.add_space(8.0);
-                    recent_table(ui, &recent, false);
-                });
-                ui.add_space(16.0);
-            });
+        if refresh {
+            self.last_refresh = Instant::now() - Duration::from_secs(10);
+        }
+        if let Some(page) = clicked {
+            self.page = page;
+            if page == Page::ListenBrainz {
+                self.maybe_auto_load_lb();
+            }
+        }
     }
 
-    fn ensure_icon_textures(
-        &mut self,
-        ctx: &egui::Context,
-        snaps: &[SessionSnapshot],
-    ) -> Vec<Option<(egui::TextureId, u32, u32)>> {
-        snaps
-            .iter()
-            .map(|s| {
-                s.app_icon.as_ref().map(|img| {
-                    let key = format!("{}|{}", s.app_id, Arc::as_ptr(&img.rgba) as usize);
-                    let tex = self.app_icon_textures.entry(key).or_insert_with(|| {
-                        let color_img = egui::ColorImage::from_rgba_unmultiplied(
-                            [img.width as usize, img.height as usize],
-                            &img.rgba,
-                        );
-                        ctx.load_texture("app-icon", color_img, egui::TextureOptions::LINEAR)
-                    });
-                    (tex.id(), img.width, img.height)
-                })
-            })
-            .collect()
-    }
-
-    fn now_playing_card(&mut self, ui: &mut Ui, width: f32) {
+    /// 底部常驻播放条：方形封面 + 独立环形进度 + 两行曲目文字，
+    /// 右侧监听状态胶囊与 ListenBrainz 链接。正在播放只在这里显示。
+    fn bottom_bar(&mut self, ui: &mut Ui) {
+        let rect = ui.max_rect();
+        ui.painter().line_segment(
+            [pos2(rect.left(), rect.top() + 0.5), pos2(rect.right(), rect.top() + 0.5)],
+            Stroke::new(1.0_f32, border_soft()),
+        );
         let snaps = self.shared.snapshots();
         let cfg = self.shared.config();
-        let current = snaps
+        let current = pick_current_snapshot(&snaps);
+        let session_count = snaps.len();
+        let queue_failures = self
+            .outbox
             .iter()
-            .filter(|s| s.meta.as_ref().map(|m| m.is_valid()).unwrap_or(false))
-            .max_by_key(|s| if s.status == PlaybackStatus::Playing { 1 } else { 0 })
-            .cloned();
+            .filter(|r| r.last_error.is_some())
+            .count();
+        let mut open_lb = false;
+        let mut has_cover = false;
 
-        card(ui, |ui| {
-            ui.set_min_size(vec2(width - 32.0, 158.0));
-            let Some(s) = current else {
-                ui.add_space(30.0);
-                ui.horizontal(|ui| {
-                    ui.add_space(8.0);
-                    ui.label(RichText::new("♪").size(font_size(30.0)).color(MUTED));
-                    ui.vertical(|ui| {
-                        ui.label(RichText::new("当前没有正在播放的音乐").size(font_size(15.0)).color(MUTED));
-                        ui.label(
-                            RichText::new("在任意播放器中播放一首有元数据的歌曲即可开始统计")
-                                .size(font_size(11.5))
-                                .color(Color32::from_rgb(100, 110, 128)),
-                        );
-                    });
-                });
-                return;
-            };
-            let meta = s.meta.as_ref().unwrap();
-            let is_playing = s.status == PlaybackStatus::Playing;
-            ui.horizontal(|ui| {
-                let (art, _) = ui.allocate_exact_size(vec2(96.0, 96.0), Sense::hover());
-                let mut drew_cover = false;
-                if let Some(img) = &s.cover {
+        ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+            ui.spacing_mut().item_spacing.x = 10.0;
+            ui.add_space(4.0);
+
+            // ---- 方形封面 36px（与圆环分离，不裁成圆形） ----
+            let (art, _) = ui.allocate_exact_size(vec2(36.0, 36.0), Sense::hover());
+            let mut drew_cover = false;
+            if let Some(s) = &current {
+                if let (Some(img), Some(meta)) = (&s.cover, &s.meta) {
                     let key = format!(
                         "{}|{}|{}",
                         s.key,
@@ -1694,65 +1216,641 @@ impl App {
                             tex.id(),
                             img.width,
                             img.height,
-                            8.0,
-                            card_fill(),
+                            6.0,
+                            background(),
                         );
                         drew_cover = true;
+                        has_cover = true;
                     }
                 }
-                if !drew_cover {
-                    draw_album_placeholder(ui.painter(), art);
-                }
-                ui.add_space(10.0);
-                ui.vertical(|ui| {
-                    ui.set_min_width(width - 32.0 - 96.0 - 10.0 - 8.0);
-                    ui.horizontal(|ui| {
-                        if is_playing {
-                            badge(ui, "● 正在播放", accent(), alpha(accent(), 28));
-                        } else {
-                            badge(ui, "● 已暂停", AMBER, Color32::from_rgba_unmultiplied(251, 191, 36, 24));
-                        }
-                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                            badge(ui, &s.app_name, MUTED, card2_fill());
-                        });
-                    });
-                    ui.add_space(6.0);
-                    ui.add(Label::new(RichText::new(&meta.title).size(font_size(21.0)).color(TEXT).strong()).truncate());
-                    let sub = if meta.album.is_empty() {
-                        meta.artist.clone()
-                    } else {
-                        format!("{} · {}", meta.artist, meta.album)
-                    };
-                    ui.add(Label::new(RichText::new(sub).size(font_size(12.5)).color(MUTED)).truncate());
-                    ui.add_space(10.0);
+            }
+            if !drew_cover {
+                draw_album_placeholder(ui.painter(), art);
+            }
 
+            // ---- 独立环形进度 36px：黄色刻度 = 上报门槛，越过变绿 ----
+            let (ring, _) = ui.allocate_exact_size(vec2(36.0, 36.0), Sense::hover());
+            match &current {
+                Some(s) => {
                     let dur = s.duration_ms.max(0);
                     let frac = if dur > 0 {
                         (s.position_ms as f32 / dur as f32).clamp(0.0, 1.0)
                     } else {
                         0.0
                     };
+                    let thr_ms = config::threshold_ms(dur, cfg.threshold_percent);
                     let thr_frac = if dur > 0 {
-                        (config::threshold_ms(dur, cfg.threshold_percent) as f32 / dur as f32)
-                            .clamp(0.0, 1.0)
+                        (thr_ms as f32 / dur as f32).clamp(0.0, 1.0)
                     } else {
-                        0.5
+                        0.0
                     };
-                    let bar_w = ui.available_width();
-                    progress_bar(ui, bar_w, frac, thr_frac, accent());
+                    let playing = s.status == PlaybackStatus::Playing;
+                    let reached = dur > 0 && s.position_ms >= thr_ms;
+                    draw_progress_ring(
+                        ui.painter(),
+                        ring,
+                        frac,
+                        thr_frac,
+                        playing,
+                        reached,
+                        true,
+                        dur > 0,
+                    );
+                }
+                None => draw_progress_ring(ui.painter(), ring, 0.0, 0.0, false, false, false, false),
+            }
+
+            // ---- 两行文字 ----
+            let (line1, line2) = match &current {
+                Some(s) => {
+                    let meta = s.meta.as_ref().unwrap();
+                    let artist = if meta.artist.is_empty() {
+                        "未知艺人"
+                    } else {
+                        meta.artist.as_str()
+                    };
+                    let dur = s.duration_ms.max(0);
+                    let time = if dur > 0 {
+                        format!("{} / {}", util::fmt_ms(s.position_ms), util::fmt_ms(dur))
+                    } else {
+                        util::fmt_ms(s.position_ms)
+                    };
+                    let status = match s.status {
+                        PlaybackStatus::Playing => "播放中",
+                        PlaybackStatus::Paused => "已暂停",
+                        _ => "已停止",
+                    };
+                    let mut parts = vec![short_app(&s.app_name)];
+                    if !meta.album.is_empty() {
+                        parts.push(meta.album.clone());
+                    }
+                    parts.push(time);
+                    parts.push(status.to_string());
+                    (format!("{} — {}", meta.title, artist), parts.join(" · "))
+                }
+                None => (
+                    "暂无播放".to_string(),
+                    if session_count > 0 {
+                        "等待音乐播放".to_string()
+                    } else {
+                        "等待 SMTC 会话".to_string()
+                    },
+                ),
+            };
+            // 右侧胶囊 + 链接预留宽度；窗口较窄时先隐藏状态胶囊
+            let wide = rect.width() >= 820.0;
+            let reserve = if wide { 360.0 } else { 170.0 };
+            let text_w = (ui.available_width() - reserve).max(120.0);
+            ui.allocate_ui_with_layout(
+                vec2(text_w, 36.0),
+                Layout::top_down(Align::Min),
+                |ui| {
+                    ui.set_max_width(text_w);
+                    ui.add_space(2.0);
+                    ui.add(
+                        Label::new(
+                            RichText::new(line1).size(font_size(12.5)).color(TEXT).strong(),
+                        )
+                        .truncate(),
+                    );
+                    ui.add(
+                        Label::new(RichText::new(line2).size(font_size(10.5)).color(MUTED))
+                            .truncate(),
+                    );
+                },
+            );
+
+            // ---- 右侧：ListenBrainz 链接 + 监听状态胶囊 ----
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                ui.add_space(4.0);
+                if lb_link_button(ui) {
+                    open_lb = true;
+                }
+                if wide {
+                    let (text, dot, warn) = if queue_failures > 0 {
+                        (format!("队列 {queue_failures} 条上报失败"), AMBER, true)
+                    } else if session_count == 0 {
+                        ("无会话".to_string(), MUTED, false)
+                    } else if matches!(&current, Some(s) if s.status == PlaybackStatus::Paused) {
+                        (format!("已暂停 · 会话 {session_count}"), AMBER, false)
+                    } else {
+                        (format!("监听中 · 会话 {session_count}"), GREEN, false)
+                    };
+                    status_pill(ui, &text, dot, warn);
+                }
+            });
+        });
+
+        if !has_cover && self.cover_texture.is_some() {
+            // 无封面可显示时释放上一首的封面纹理，不让它常驻
+            self.cover_texture = None;
+            self.cover_key = None;
+        }
+        if open_lb {
+            let username = cfg.username.trim();
+            let url = if username.is_empty() {
+                "https://listenbrainz.org".to_string()
+            } else {
+                format!("https://listenbrainz.org/user/{username}/")
+            };
+            ui.ctx().open_url(egui::OpenUrl::new_tab(url));
+        }
+    }
+}
+
+/// 从会话快照里挑「正在播放」展示对象：有有效元数据，播放中的优先。
+fn pick_current_snapshot(snaps: &[SessionSnapshot]) -> Option<SessionSnapshot> {
+    snaps
+        .iter()
+        .filter(|s| s.meta.as_ref().map(|m| m.is_valid()).unwrap_or(false))
+        .max_by_key(|s| if s.status == PlaybackStatus::Playing { 1 } else { 0 })
+        .cloned()
+}
+
+/// 顶部 tab 项：图标 + 文字，选中项底部强调色下划线。返回是否点击。
+fn tab_item(ui: &mut Ui, page: Page, selected: bool) -> bool {
+    let label = page.label();
+    let text_w = ui
+        .painter()
+        .layout_no_wrap(
+            label.to_string(),
+            FontId::proportional(font_size(12.5)),
+            TEXT,
+        )
+        .size()
+        .x;
+    let w = text_w + 15.0 + 22.0;
+    let (rect, resp) = ui.allocate_exact_size(vec2(w, 32.0), Sense::click());
+    let p = ui.painter();
+    if !selected && resp.hovered() {
+        p.rect_filled(
+            rect.shrink2(vec2(2.0, 4.0)),
+            Rounding::same(4.0),
+            Color32::from_rgba_unmultiplied(255, 255, 255, 9),
+        );
+    }
+    let color = if selected {
+        TEXT
+    } else {
+        Color32::from_rgb(178, 187, 201)
+    };
+    let icon_rect = Rect::from_center_size(
+        pos2(rect.left() + 15.0, rect.center().y),
+        vec2(16.0, 16.0),
+    );
+    draw_nav_icon(p, icon_rect, page, color);
+    p.text(
+        pos2(rect.left() + 26.0, rect.center().y),
+        Align2::LEFT_CENTER,
+        label,
+        FontId::proportional(font_size(12.5)),
+        color,
+    );
+    if selected {
+        // 强调色下划线（跟随用户主题强调色设置）
+        let bar = Rect::from_min_max(
+            pos2(rect.left() + 6.0, rect.bottom() - 2.0),
+            pos2(rect.right() - 6.0, rect.bottom()),
+        );
+        p.rect_filled(bar, Rounding::same(1.0), accent());
+    }
+    if resp.hovered() {
+        ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+    }
+    resp.clicked()
+}
+
+/// 环形播放进度：蓝色弧 = 播放进度，黄色刻度 = 上报门槛位置，
+/// 越过门槛整环变绿，暂停时灰色且环心显示暂停图标，无曲目时空心灰环。
+/// `has_track=false` 表示无正在播放；`known_duration=false` 时环心显示「--」。
+#[allow(clippy::too_many_arguments)]
+fn draw_progress_ring(
+    p: &Painter,
+    rect: Rect,
+    frac: f32,
+    threshold_frac: f32,
+    playing: bool,
+    reached: bool,
+    has_track: bool,
+    known_duration: bool,
+) {
+    let c = rect.center();
+    let radius = rect.width() / 2.0 - 2.5;
+    let stroke_w = 3.5_f32;
+    // 轨道
+    p.circle_stroke(c, radius, Stroke::new(stroke_w, card2_fill()));
+    if frac > 0.001 {
+        let color = if reached {
+            GREEN
+        } else if playing {
+            BLUE
+        } else {
+            Color32::from_rgb(120, 130, 148)
+        };
+        // 从正上方顺时针画弧（折线近似）
+        let steps = 48;
+        let start = -std::f32::consts::FRAC_PI_2;
+        let sweep = frac.clamp(0.0, 1.0) * std::f32::consts::TAU;
+        let pts: Vec<Pos2> = (0..=steps)
+            .map(|i| {
+                let a = start + sweep * i as f32 / steps as f32;
+                pos2(c.x + radius * a.cos(), c.y + radius * a.sin())
+            })
+            .collect();
+        p.add(Shape::line(pts, Stroke::new(stroke_w, color)));
+    }
+    // 门槛刻度
+    if threshold_frac > 0.001 && threshold_frac < 0.999 {
+        let a = -std::f32::consts::FRAC_PI_2 + threshold_frac * std::f32::consts::TAU;
+        let dir = vec2(a.cos(), a.sin());
+        p.line_segment(
+            [c + dir * (radius - 4.5), c + dir * (radius + 4.5)],
+            Stroke::new(2.0_f32, AMBER),
+        );
+    }
+    // 环心
+    if !has_track {
+        p.text(
+            c,
+            Align2::CENTER_CENTER,
+            ph::MUSIC_NOTE,
+            FontId::proportional(font_size(12.0)),
+            MUTED,
+        );
+    } else if !playing {
+        // 暂停图标
+        p.text(
+            c,
+            Align2::CENTER_CENTER,
+            ph::PAUSE,
+            FontId::proportional(font_size(12.0)),
+            MUTED,
+        );
+    } else if known_duration {
+        p.text(
+            c,
+            Align2::CENTER_CENTER,
+            format!("{}%", (frac.clamp(0.0, 1.0) * 100.0).round() as i64),
+            FontId::proportional(font_size(8.5)),
+            TEXT,
+        );
+    } else {
+        p.text(
+            c,
+            Align2::CENTER_CENTER,
+            "--",
+            FontId::proportional(font_size(9.0)),
+            MUTED,
+        );
+    }
+}
+
+/// 底栏监听状态胶囊：彩色圆点 + 文字；warn 时琥珀描边。
+fn status_pill(ui: &mut Ui, text: &str, dot: Color32, warn: bool) {
+    let galley = ui.painter().layout_no_wrap(
+        text.to_string(),
+        FontId::proportional(font_size(11.0)),
+        TEXT,
+    );
+    let size = vec2(galley.size().x + 30.0, 24.0);
+    let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
+    let p = ui.painter();
+    p.rect_stroke(
+        rect,
+        Rounding::same(12.0),
+        Stroke::new(1.0_f32, if warn { AMBER } else { border_soft() }),
+    );
+    p.circle_filled(pos2(rect.left() + 12.0, rect.center().y), 3.5, dot);
+    p.galley(
+        pos2(rect.left() + 21.0, rect.center().y - galley.size().y / 2.0),
+        galley,
+        TEXT,
+    );
+}
+
+/// 底栏 ListenBrainz 链接按钮。返回是否点击。
+fn lb_link_button(ui: &mut Ui) -> bool {
+    let text = format!("ListenBrainz {}", ph::ARROW_UP_RIGHT);
+    let galley = ui.painter().layout_no_wrap(
+        text,
+        FontId::proportional(font_size(11.0)),
+        BLUE,
+    );
+    let size = vec2(galley.size().x + 22.0, 24.0);
+    let (rect, resp) = ui.allocate_exact_size(size, Sense::click());
+    let p = ui.painter();
+    if resp.hovered() {
+        p.rect_filled(rect, Rounding::same(12.0), alpha(BLUE, 26));
+        ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+    }
+    p.rect_stroke(rect, Rounding::same(12.0), Stroke::new(1.0_f32, alpha(BLUE, 160)));
+    p.galley(rect.center() - galley.size() / 2.0, galley, BLUE);
+    resp.on_hover_text("在浏览器打开 ListenBrainz").clicked()
+}
+
+/// 用 Phosphor 线性图标库在 rect 中心绘制图标（统一尺寸/线宽/风格）。
+fn draw_icon(p: &Painter, rect: Rect, glyph: &str, color: Color32) {
+    let size = rect.width().min(rect.height());
+    p.text(
+        rect.center(),
+        Align2::CENTER_CENTER,
+        glyph,
+        FontId::proportional(font_size(size)),
+        color,
+    );
+}
+
+fn draw_nav_icon(p: &Painter, r: Rect, page: Page, color: Color32) {
+    let glyph = match page {
+        Page::Overview => ph::SQUARES_FOUR,
+        Page::History => ph::CLOCK_COUNTER_CLOCKWISE,
+        Page::Sessions => ph::LIST_BULLETS,
+        Page::Outbox => ph::TRAY_ARROW_UP,
+        Page::ListenBrainz => ph::HEADPHONES,
+        Page::Settings => ph::GEAR,
+    };
+    draw_icon(p, r, glyph, color);
+}
+
+/// 应用图标（标题栏矢量版）：柱状图 + 音符，与 build_app_icon / assets/app.ico
+/// 共用同一套 64×64 几何——深色圆角方形底，左侧 3 根由低到高的蓝色圆角柱条，
+/// 右侧绿色音符（椭圆音符头 + 竖杆 + 小旗）。无渐变、无多余装饰，16px 下仍可辨认。
+fn draw_logo(p: &Painter, rect: Rect) {
+    let u = rect.width() / 64.0;
+    let at = |x: f32, y: f32| pos2(rect.left() + x * u, rect.top() + y * u);
+    let size = |w: f32, h: f32| vec2(w * u, h * u);
+
+    // 深色圆角方形底 + 细边框
+    p.rect_filled(rect, Rounding::same(14.0 * u), Color32::from_rgb(28, 33, 43));
+    p.rect_stroke(
+        rect.shrink(u),
+        Rounding::same(13.0 * u),
+        Stroke::new((2.0 * u).max(0.75), BORDER_SOFT),
+    );
+
+    // 3 根柱条：底边 y=49 对齐，高度 13/21/29，蓝色明度递增
+    for (x, h, a) in [(9.0, 13.0, 140u8), (18.0, 21.0, 195), (27.0, 29.0, 255)] {
+        p.rect_filled(
+            Rect::from_min_size(at(x, 49.0 - h), size(6.0, h)),
+            Rounding::same(3.0 * u),
+            alpha(BLUE, a),
+        );
+    }
+
+    // 音符旗 + 竖杆 + 椭圆音符头（中心 47,46，倾斜 -18°）
+    let flag: Vec<Pos2> = [(56.0, 20.0), (61.5, 24.0), (61.5, 32.5), (56.0, 28.5)]
+        .iter()
+        .map(|&(x, y)| at(x, y))
+        .collect();
+    p.add(Shape::convex_polygon(flag, GREEN, Stroke::NONE));
+    p.rect_filled(
+        Rect::from_min_size(at(52.0, 20.0), size(4.0, 26.0)),
+        Rounding::same(2.0 * u),
+        GREEN,
+    );
+    let (cx, cy) = (47.0, 46.0);
+    let rot = -18.0_f32.to_radians();
+    let head: Vec<Pos2> = (0..28)
+        .map(|i| {
+            let t = i as f32 / 28.0 * std::f32::consts::TAU;
+            let (ex, ey) = (7.5 * t.cos(), 5.5 * t.sin());
+            at(
+                cx + ex * rot.cos() - ey * rot.sin(),
+                cy + ex * rot.sin() + ey * rot.cos(),
+            )
+        })
+        .collect();
+    p.add(Shape::convex_polygon(head, GREEN, Stroke::NONE));
+}
+
+fn lerp_color(a: Color32, b: Color32, t: f32) -> Color32 {
+    let t = t.clamp(0.0, 1.0);
+    let f = |x: u8, y: u8| -> u8 { (x as f32 + (y as f32 - x as f32) * t).round() as u8 };
+    Color32::from_rgb(f(a.r(), b.r()), f(a.g(), b.g()), f(a.b(), b.b()))
+}
+
+// ==================== 总览页 ====================
+
+impl App {
+    /// 总览：四格今日统计 → 近 14 天趋势图 → 最近播放 → 会话开关 / 上报状态。
+    /// 正在播放不在本页显示，统一在底部常驻播放条。
+    fn page_overview(&mut self, ui: &mut Ui) {
+        let today = self.today_summary.clone();
+        let daily = self.daily.clone();
+        let recent = self.recent.clone();
+        let pending = self.pending_count;
+        let pending_single = self
+            .outbox
+            .iter()
+            .filter(|r| r.listen_type == "single")
+            .count() as i64;
+        let queue_failures = self
+            .outbox
+            .iter()
+            .filter(|r| r.last_error.is_some())
+            .count() as i64;
+
+        let now = Local::now();
+        let wd = ["周一", "周二", "周三", "周四", "周五", "周六", "周日"]
+            [now.weekday().num_days_from_monday() as usize];
+        let date_text = format!("{} · {}", now.format("%Y年%m月%d日"), wd);
+        page_heading(ui, "OVERVIEW", "总览", &date_text);
+        ui.add_space(10.0);
+
+        let mut goto_history_date: Option<String> = None;
+        ScrollArea::vertical()
+            .auto_shrink([false, false])
+            .show(ui, |ui| {
+                // ---- 四格今日统计（横排，等宽） ----
+                // 数据来源：today_summary = stats::summary(Today)；
+                // 已上报 = store::scrobbled_since(今日起点)；待上报 = store::outbox_count。
+                let gap = 10.0;
+                let total_w = ui.available_width();
+                let cw = ((total_w - gap * 3.0) / 4.0).max(120.0);
+                let daily_avg_ms = if daily.is_empty() {
+                    0
+                } else {
+                    daily.iter().map(|d| d.ms).sum::<i64>() / daily.len() as i64
+                };
+                let reported_sub = if pending_single > 0 {
+                    format!("另有 {pending_single} 条待上报")
+                } else {
+                    "队列已清空".to_string()
+                };
+                let pending_sub = if pending == 0 {
+                    "队列为空".to_string()
+                } else if queue_failures > 0 {
+                    format!("{queue_failures} 条上报失败重试中")
+                } else {
+                    "等待发送".to_string()
+                };
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = gap;
+                    stat_card(
+                        ui,
+                        cw,
+                        "今日有效播放",
+                        &today.valid_plays.to_string(),
+                        "首",
+                        &format!("跳过 {} · 独立曲目 {}", today.skipped, today.tracks),
+                        TEXT,
+                    );
+                    stat_card(
+                        ui,
+                        cw,
+                        "今日聆听时长",
+                        &fmt_hours_minutes(today.total_ms),
+                        "",
+                        &format!("近 14 天日均 {}", fmt_hours_minutes(daily_avg_ms)),
+                        TEXT,
+                    );
+                    stat_card(
+                        ui,
+                        cw,
+                        "已上报 ListenBrainz",
+                        &self.today_scrobbled.to_string(),
+                        "条",
+                        &reported_sub,
+                        GREEN,
+                    );
+                    stat_card(
+                        ui,
+                        cw,
+                        "待上报队列",
+                        &pending.to_string(),
+                        "条",
+                        &pending_sub,
+                        if queue_failures > 0 { AMBER } else { TEXT },
+                    );
+                });
+                ui.add_space(10.0);
+
+                // ---- 近 14 天聆听时长柱状图（今天高亮，点击柱子按日过滤播放记录） ----
+                card(ui, |ui| {
+                    ui.set_min_width(ui.available_width());
+                    let total: i64 = daily.iter().map(|d| d.ms).sum();
                     ui.horizontal(|ui| {
-                        ui.label(RichText::new(util::fmt_ms(s.position_ms)).size(font_size(11.0)).color(MUTED));
+                        ui.label(
+                            RichText::new("近 14 天聆听时长")
+                                .size(font_size(13.5))
+                                .color(TEXT)
+                                .strong(),
+                        );
                         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                             ui.label(
-                                RichText::new(if dur > 0 { util::fmt_ms(dur) } else { "未知".into() })
-                                    .size(font_size(11.0))
-                                    .color(MUTED),
+                                RichText::new(format!(
+                                    "总计 {} · 点击柱子查看当天记录",
+                                    util::fmt_ms(total)
+                                ))
+                                .size(font_size(11.0))
+                                .color(MUTED),
                             );
                         });
                     });
+                    ui.add_space(6.0);
+                    let w = ui.available_width();
+                    if let Some(idx) = trend_chart(ui, &daily, w, 150.0) {
+                        if let Some(day) = daily.get(idx) {
+                            goto_history_date = Some(day.date.clone());
+                        }
+                    }
                 });
+                ui.add_space(10.0);
+
+                // ---- 最近播放 ----
+                card(ui, |ui| {
+                    ui.set_min_width(ui.available_width());
+                    ui.horizontal(|ui| {
+                        ui.label(
+                            RichText::new("最近播放")
+                                .size(font_size(13.5))
+                                .color(TEXT)
+                                .strong(),
+                        );
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            if ui
+                                .add(
+                                    egui::Label::new(
+                                        RichText::new(format!("查看全部 {}", ph::ARROW_RIGHT))
+                                            .size(font_size(11.5))
+                                            .color(accent()),
+                                    )
+                                    .sense(Sense::click()),
+                                )
+                                .clicked()
+                            {
+                                self.page = Page::History;
+                                self.history_date_filter = None;
+                            }
+                        });
+                    });
+                    ui.add_space(6.0);
+                    recent_table(ui, &recent, true);
+                });
+                ui.add_space(10.0);
+
+                // ---- 会话统计开关 + ListenBrainz 上报状态（保留原有功能） ----
+                let half_w = ((ui.available_width() - gap) / 2.0).max(300.0);
+                ui.horizontal_top(|ui| {
+                    ui.spacing_mut().item_spacing.x = gap;
+                    ui.allocate_ui_with_layout(
+                        vec2(half_w, 190.0),
+                        Layout::top_down(Align::Min),
+                        |ui| {
+                            ui.set_min_width(half_w);
+                            self.session_switch_card(ui, half_w);
+                        },
+                    );
+                    ui.allocate_ui_with_layout(
+                        vec2(half_w, 190.0),
+                        Layout::top_down(Align::Min),
+                        |ui| {
+                            ui.set_min_width(half_w);
+                            self.lb_status_card(ui, half_w);
+                        },
+                    );
+                });
+                ui.add_space(14.0);
             });
-        });
+
+        if let Some(date) = goto_history_date {
+            self.history_date_filter = Some(date);
+            self.page = Page::History;
+        }
+    }
+
+    fn ensure_icon_textures(
+        &mut self,
+        ctx: &egui::Context,
+        snaps: &[SessionSnapshot],
+    ) -> Vec<Option<(egui::TextureId, u32, u32)>> {
+        // 只保留当前会话的图标纹理：会话消失或图标重新抓取（Arc 指针变化）后，
+        // 旧纹理及时释放，避免缓存只增不减
+        let present: std::collections::HashSet<String> = snaps
+            .iter()
+            .filter_map(|s| {
+                s.app_icon
+                    .as_ref()
+                    .map(|img| format!("{}|{}", s.app_id, Arc::as_ptr(&img.rgba) as usize))
+            })
+            .collect();
+        self.app_icon_textures.retain(|k, _| present.contains(k));
+        snaps
+            .iter()
+            .map(|s| {
+                s.app_icon.as_ref().map(|img| {
+                    let key = format!("{}|{}", s.app_id, Arc::as_ptr(&img.rgba) as usize);
+                    let tex = self.app_icon_textures.entry(key).or_insert_with(|| {
+                        let color_img = egui::ColorImage::from_rgba_unmultiplied(
+                            [img.width as usize, img.height as usize],
+                            &img.rgba,
+                        );
+                        ctx.load_texture("app-icon", color_img, egui::TextureOptions::LINEAR)
+                    });
+                    (tex.id(), img.width, img.height)
+                })
+            })
+            .collect()
     }
 
     fn session_switch_card(&mut self, ui: &mut Ui, width: f32) {
@@ -1764,7 +1862,7 @@ impl App {
         card(ui, |ui| {
             ui.set_min_size(vec2(width - 32.0, 158.0));
             ui.horizontal(|ui| {
-                ui.label(RichText::new("会话统计开关").size(font_size(15.0)).color(TEXT).strong());
+                ui.label(RichText::new("会话统计开关").size(font_size(13.5)).color(TEXT).strong());
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     ui.label(
                         RichText::new(format!("{} 个会话", snaps.len()))
@@ -1832,9 +1930,9 @@ impl App {
         let mut goto = false;
 
         card(ui, |ui| {
-            ui.set_min_size(vec2(width - 32.0, 200.0));
+            ui.set_min_size(vec2(width - 32.0, 158.0));
             ui.horizontal(|ui| {
-                ui.label(RichText::new("ListenBrainz 上报").size(font_size(15.0)).color(TEXT).strong());
+                ui.label(RichText::new("ListenBrainz 上报").size(font_size(13.5)).color(TEXT).strong());
             });
             ui.add_space(6.0);
             ui.vertical_centered(|ui| {
@@ -1896,7 +1994,7 @@ impl App {
                 }
                 if ui
                     .add(
-                        egui::Label::new(RichText::new("查看 ListenBrainz →").size(font_size(11.5)).color(accent()))
+                        egui::Label::new(RichText::new(format!("查看 ListenBrainz {}", ph::ARROW_RIGHT)).size(font_size(11.5)).color(accent()))
                             .sense(Sense::click()),
                     )
                     .clicked()
@@ -1911,15 +2009,43 @@ impl App {
     }
 }
 
-fn range_matches(a: Range, b: Range) -> bool {
-    std::mem::discriminant(&a) == std::mem::discriminant(&b)
-}
-
 // ==================== 播放记录页 ====================
 
 impl App {
     fn page_history(&mut self, ui: &mut Ui) {
-        let subtitle = format!("最近 {} 条播放段记录（含跳过/进行中）", self.history.len());
+        // 筛选：文本（曲目/艺人/专辑/来源）+ 可选按日（总览趋势图点击柱子设置）
+        let filter = self.history_filter.trim().to_lowercase();
+        let date_filter = self.history_date_filter.clone();
+        let history: Vec<RecentPlay> = self
+            .history
+            .iter()
+            .filter(|r| {
+                if let Some(date) = &date_filter {
+                    let day = chrono::DateTime::from_timestamp(r.started_at, 0)
+                        .map(|dt| dt.with_timezone(&Local).format("%m-%d").to_string())
+                        .unwrap_or_default();
+                    if &day != date {
+                        return false;
+                    }
+                }
+                filter.is_empty()
+                    || r.title.to_lowercase().contains(&filter)
+                    || r.artist.to_lowercase().contains(&filter)
+                    || r.album.to_lowercase().contains(&filter)
+                    || r.app_name.to_lowercase().contains(&filter)
+            })
+            .cloned()
+            .collect();
+
+        let subtitle = format!(
+            "最近 {} 条播放段记录（含跳过/进行中）{}",
+            self.history.len(),
+            if history.len() != self.history.len() {
+                format!(" · 筛选后 {} 条", history.len())
+            } else {
+                String::new()
+            }
+        );
         ui.horizontal(|ui| {
             page_heading(ui, "HISTORY", "播放记录", &subtitle);
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
@@ -1930,10 +2056,23 @@ impl App {
                     }
                     self.last_refresh = Instant::now() - Duration::from_secs(10);
                 }
+                if let Some(date) = &date_filter {
+                    if pill(ui, &format!("日期 {date} {}", ph::X), true) {
+                        self.history_date_filter = None;
+                    }
+                }
+                let resp = ui.add(
+                    egui::TextEdit::singleline(&mut self.history_filter)
+                        .hint_text("筛选曲目 / 艺人 / 专辑 / 来源（Ctrl+F）")
+                        .desired_width(260.0),
+                );
+                if self.history_focus_pending {
+                    resp.request_focus();
+                    self.history_focus_pending = false;
+                }
             });
         });
-        ui.add_space(12.0);
-        let history = self.history.clone();
+        ui.add_space(10.0);
         card(ui, |ui| {
             ui.set_min_width(ui.available_width());
             let cols = table_cols(ui, true);
@@ -1941,6 +2080,13 @@ impl App {
             ui.add_space(4.0);
             let _ = ui.separator();
             ui.add_space(4.0);
+            if history.is_empty() {
+                ui.label(
+                    RichText::new("没有符合筛选条件的记录")
+                        .size(font_size(12.5))
+                        .color(MUTED),
+                );
+            }
             let scroll_h = ui.available_height().max(120.0);
             ScrollArea::vertical()
                 .id_source("history_rows")
@@ -2301,7 +2447,7 @@ impl App {
                 ui.horizontal(|ui| {
                     ui.spacing_mut().item_spacing.x = gap;
                     for (title, value, unit) in chunk {
-                        stat_card(ui, kpi_w, title, value, unit, accent(), "");
+                        stat_card(ui, kpi_w, title, value, unit, "", TEXT);
                     }
                 });
                 if row_idx + 1 < kpi_rows {
@@ -3369,7 +3515,7 @@ fn page_settings(&mut self, ui: &mut Ui) {
                     ui,
                     SetIcon::Transparency,
                     "透明效果",
-                    "窗口和表面使用半透明磨砂亚克力材质（Windows 11 Acrylic）",
+                    "窗口使用 Windows 11 Mica 系统背景，面板半透明透出材质",
                     self.transparency,
                 ) {
                     toggle_transparency = true;
@@ -3403,7 +3549,7 @@ fn page_settings(&mut self, ui: &mut Ui) {
             });
             if toggle_transparency {
                 let target = !self.transparency;
-                self.apply_transparency(target);
+                self.apply_transparency(ui.ctx(), target);
                 ui.ctx().request_repaint();
             }
             if let Some(to_tray) = toggle_tray {
@@ -3644,7 +3790,7 @@ fn page_settings(&mut self, ui: &mut Ui) {
                 ui.add_space(4.0);
                 ui.horizontal(|ui| {
                     let (ir, _) = ui.allocate_exact_size(vec2(28.0, 28.0), Sense::hover());
-                    draw_setting_icon(ui.painter(), ir, SetIcon::Signal, Color32::from_rgb(214, 220, 232));
+                    draw_setting_icon(ui.painter(), ir, SetIcon::Account, Color32::from_rgb(214, 220, 232));
                     ui.add_space(12.0);
                     ui.vertical(|ui| {
                         ui.label(RichText::new("ListenBrainz 账户").size(font_size(14.0)).color(TEXT));
@@ -3738,7 +3884,7 @@ fn page_settings(&mut self, ui: &mut Ui) {
                         ui.label(RichText::new("数据与日志").size(font_size(14.0)).color(TEXT));
                         ui.label(
                             RichText::new(format!(
-                                "windows-listenbrainz-smtc v{} · 数据均保存在项目目录中",
+                                "windows-listenbrainz-smtc v{} · 数据均保存在 %APPDATA%\\windows-listenbrainz-smtc 中",
                                 env!("CARGO_PKG_VERSION")
                             ))
                             .size(font_size(11.5))
@@ -3781,71 +3927,23 @@ enum SetIcon {
     Signal,
     Rule,
     Storage,
+    Account,
 }
 
-/// WinUI 风格设置行图标：简约线性图形（28×28 区域内绘制）
+/// 设置行图标：使用 Phosphor Icons（MIT）线性图标，28×28 容器内统一按 20×20 绘制。
 fn draw_setting_icon(p: &Painter, rect: Rect, icon: SetIcon, color: Color32) {
-    let s = Stroke::new(1.6_f32, color);
+    let glyph = match icon {
+        SetIcon::Transparency => ph::CIRCLE_HALF,
+        SetIcon::Window => ph::APP_WINDOW,
+        SetIcon::Power => ph::POWER,
+        SetIcon::Theme => ph::PALETTE,
+        SetIcon::Signal => ph::BROADCAST,
+        SetIcon::Rule => ph::SLIDERS_HORIZONTAL,
+        SetIcon::Storage => ph::DATABASE,
+        SetIcon::Account => ph::USER_CIRCLE,
+    };
     let r = rect.shrink(4.0);
-    let c = r.center();
-    match icon {
-        SetIcon::Transparency => {
-            // 两块错位叠放的圆角面板，表达半透明材质
-            let back = Rect::from_min_size(pos2(r.left(), r.top() + 4.0), vec2(13.0, 13.0));
-            let front = Rect::from_min_size(pos2(r.left() + 5.0, r.top()), vec2(13.0, 13.0));
-            p.rect_stroke(back, Rounding::same(3.0), s);
-            p.rect_filled(front, Rounding::same(3.0), card_fill());
-            p.rect_stroke(front, Rounding::same(3.0), s);
-        }
-        SetIcon::Window => {
-            p.rect_stroke(r, Rounding::same(2.5), s);
-            p.line_segment(
-                [pos2(r.left(), r.top() + 5.5), pos2(r.right(), r.top() + 5.5)],
-                s,
-            );
-            p.line_segment(
-                [pos2(r.left() + 4.0, r.top() + 2.8), pos2(r.left() + 5.0, r.top() + 2.8)],
-                Stroke::new(2.0_f32, color),
-            );
-        }
-        SetIcon::Power => {
-            p.circle_stroke(c, 7.0, s);
-            p.line_segment([pos2(c.x, c.y - 8.5), pos2(c.x, c.y - 1.0)], s);
-        }
-        SetIcon::Theme => {
-            p.circle_stroke(c, 7.0, s);
-            p.circle_filled(pos2(c.x - 2.8, c.y - 2.0), 1.6, color);
-            p.circle_filled(pos2(c.x + 2.8, c.y - 2.0), 1.6, color);
-            p.circle_filled(pos2(c.x, c.y + 3.0), 1.6, color);
-        }
-        SetIcon::Signal => {
-            for (i, h) in [6.0f32, 12.0, 8.0, 14.0, 7.0].iter().enumerate() {
-                let x = r.left() + 2.0 + i as f32 * 4.6;
-                p.line_segment(
-                    [pos2(x, c.y + 7.0 - h), pos2(x, c.y + 7.0)],
-                    Stroke::new(2.0_f32, color),
-                );
-            }
-        }
-        SetIcon::Rule => {
-            for (i, y) in [0.22f32, 0.5, 0.78].iter().enumerate() {
-                let cy = r.top() + r.height() * y;
-                p.line_segment([pos2(r.left(), cy), pos2(r.right(), cy)], s);
-                let kx = if i == 1 { r.left() + r.width() * 0.34 } else { r.left() + r.width() * 0.68 };
-                p.circle_filled(pos2(kx, cy), 2.4, color);
-            }
-        }
-        SetIcon::Storage => {
-            for y in [0.25f32, 0.5, 0.75].iter() {
-                let cy = r.top() + r.height() * y;
-                p.rect_stroke(
-                    Rect::from_min_max(pos2(r.left(), cy - 2.5), pos2(r.right(), cy + 3.5)),
-                    Rounding::same(1.5),
-                    s,
-                );
-            }
-        }
-    }
+    draw_icon(p, r, glyph, color);
 }
 
 fn settings_card<R>(ui: &mut Ui, add: impl FnOnce(&mut Ui) -> R) -> R {
@@ -3981,9 +4079,18 @@ fn toggle_switch(ui: &mut Ui, on: bool) -> bool {
     resp.clicked()
 }
 
-fn stat_card(ui: &mut Ui, w: f32, title: &str, value: &str, unit: &str, _accent: Color32, _glyph: &str) {
-    let inner_w = (w - 32.0).max(60.0);
-    let unit_size = font_size(12.0);
+/// 统计格：小标题 + 大数字（+单位）+ 一行真实辅助信息。
+fn stat_card(
+    ui: &mut Ui,
+    w: f32,
+    title: &str,
+    value: &str,
+    unit: &str,
+    sub: &str,
+    value_color: Color32,
+) {
+    let inner_w = (w - 28.0).max(60.0);
+    let unit_size = font_size(11.5);
     let unit_w = if unit.is_empty() {
         0.0
     } else {
@@ -3994,9 +4101,9 @@ fn stat_card(ui: &mut Ui, w: f32, title: &str, value: &str, unit: &str, _accent:
             + 4.0
     };
     let max_val_w = (inner_w - unit_w).max(24.0);
-    // 根据实际字形宽度自动收缩数值字号，避免「9 小时 57 分钟」「100 / 115 / 134」被截断成省略号
-    let mut val_size = font_size(28.0);
-    let min_val_size = 16.0;
+    // 根据实际字形宽度自动收缩数值字号，避免长数值被截断成省略号
+    let mut val_size = font_size(24.0);
+    let min_val_size = 15.0;
     while val_size > min_val_size {
         let g = ui
             .painter()
@@ -4006,28 +4113,32 @@ fn stat_card(ui: &mut Ui, w: f32, title: &str, value: &str, unit: &str, _accent:
         }
         val_size -= 0.5;
     }
-    ui.allocate_ui_with_layout(vec2(w, 104.0), Layout::top_down(Align::Min), |ui| {
+    ui.allocate_ui_with_layout(vec2(w, 92.0), Layout::top_down(Align::Min), |ui| {
         ui.set_max_width(w);
         let frame = egui::Frame::none()
             .fill(card_fill())
             .stroke(Stroke::new(1.0_f32, border_soft()))
-            .rounding(Rounding::same(4.0))
-            .inner_margin(Margin::same(16.0));
+            .rounding(Rounding::same(6.0))
+            .inner_margin(Margin::symmetric(14.0, 11.0));
         frame.show(ui, |ui| {
-            ui.set_min_size(vec2(inner_w, 72.0));
+            ui.set_min_size(vec2(inner_w, 70.0));
             ui.set_max_width(inner_w);
-            ui.add(Label::new(RichText::new(title).size(font_size(12.0)).color(MUTED)).truncate());
-            ui.add_space(8.0);
+            ui.add(Label::new(RichText::new(title).size(font_size(11.5)).color(MUTED)).truncate());
+            ui.add_space(4.0);
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 4.0;
                 ui.add(
-                    Label::new(RichText::new(value).size(val_size).color(TEXT).strong())
+                    Label::new(RichText::new(value).size(val_size).color(value_color).strong())
                         .truncate(),
                 );
                 if !unit.is_empty() {
                     ui.add(Label::new(RichText::new(unit).size(unit_size).color(MUTED)));
                 }
             });
+            if !sub.is_empty() {
+                ui.add_space(3.0);
+                ui.add(Label::new(RichText::new(sub).size(font_size(10.5)).color(MUTED)).truncate());
+            }
         });
     });
 }
@@ -4091,7 +4202,11 @@ fn draw_app_letter_icon(p: &Painter, rect: Rect, name: &str) {
     let hash = name.bytes().fold(0u32, |a, b| a.wrapping_add(b as u32));
     let (fg, bg) = palette[(hash as usize) % palette.len()];
     p.rect_filled(rect, Rounding::same(8.0), bg);
-    let ch = name.chars().find(|c| c.is_alphanumeric()).unwrap_or('♪').to_uppercase().to_string();
+    let ch = name
+        .chars()
+        .find(|c| c.is_alphanumeric())
+        .map(|c| c.to_uppercase().to_string())
+        .unwrap_or_else(|| ph::MUSIC_NOTE.to_string());
     p.text(rect.center(), Align2::CENTER_CENTER, ch, FontId::proportional(font_size(13.0)), fg);
 }
 
@@ -4146,49 +4261,19 @@ fn clip_rounded_corners(p: &Painter, rect: Rect, radius: f32, bg: Color32) {
     }
 }
 
-fn progress_bar(ui: &mut Ui, width: f32, frac: f32, threshold_frac: f32, color: Color32) {
-    let (rect, _) = ui.allocate_exact_size(vec2(width, 22.0), Sense::hover());
-    let p = ui.painter();
-    let bar = Rect::from_min_max(
-        pos2(rect.left(), rect.center().y - 3.0),
-        pos2(rect.right(), rect.center().y + 3.0),
-    );
-    p.rect_filled(bar, Rounding::same(3.0), card2_fill());
-    let fill_w = bar.width() * frac.clamp(0.0, 1.0);
-    if fill_w > 1.0 {
-        p.rect_filled(
-            Rect::from_min_size(bar.min, vec2(fill_w, bar.height())),
-            Rounding::same(3.0),
-            color,
-        );
-    }
-    if threshold_frac > 0.0 && threshold_frac < 1.0 {
-        let x = bar.left() + bar.width() * threshold_frac;
-        p.line_segment(
-            [pos2(x, bar.top() - 3.0), pos2(x, bar.bottom() + 3.0)],
-            Stroke::new(1.5_f32, Color32::from_rgba_unmultiplied(255, 255, 255, 190)),
-        );
-        p.text(
-            pos2(x, bar.bottom() + 4.0),
-            Align2::CENTER_TOP,
-            "门槛",
-            FontId::proportional(font_size(10.0)),
-            MUTED,
-        );
-    }
-}
-
-fn trend_chart(ui: &mut Ui, daily: &[DayBar], width: f32, height: f32) {
+/// 每日聆听时长柱状图：最后一根（今天）绿色高亮，其余蓝色；
+/// hover 显示日期与时长，点击返回柱子下标（供按日过滤播放记录）。
+fn trend_chart(ui: &mut Ui, daily: &[DayBar], width: f32, height: f32) -> Option<usize> {
     let (rect, _) = ui.allocate_exact_size(vec2(width, height), Sense::hover());
-    let p = ui.painter();
     if daily.is_empty() {
-        return;
+        return None;
     }
     let max = daily.iter().map(|d| d.ms).max().unwrap_or(0).max(1);
     let plot = Rect::from_min_max(
-        pos2(rect.left(), rect.top() + 18.0),
-        pos2(rect.right(), rect.bottom() - 22.0),
+        pos2(rect.left(), rect.top() + 16.0),
+        pos2(rect.right(), rect.bottom() - 20.0),
     );
+    let p = ui.painter().clone();
     for i in 0..=3 {
         let y = plot.top() + plot.height() * i as f32 / 3.0;
         p.line_segment(
@@ -4198,47 +4283,73 @@ fn trend_chart(ui: &mut Ui, daily: &[DayBar], width: f32, height: f32) {
     }
     let n = daily.len().max(1);
     let slot = plot.width() / n as f32;
-    let bar_w = (slot * 0.32).clamp(10.0, 36.0);
-    let mut points: Vec<Pos2> = Vec::new();
+    let bar_w = (slot * 0.55).clamp(10.0, 44.0);
+    let mut clicked = None;
     for (i, d) in daily.iter().enumerate() {
         let cx = plot.left() + slot * (i as f32 + 0.5);
-        let h = (d.ms as f32 / max as f32) * (plot.height() - 18.0);
+        let h = ((d.ms as f32 / max as f32) * (plot.height() - 14.0)).max(if d.ms > 0 { 3.0 } else { 0.0 });
         let top = plot.bottom() - h;
-        let is_last = i == daily.len() - 1;
-        let col = if is_last {
-            accent()
-        } else {
-            alpha(accent(), 105)
-        };
-        p.rect_filled(
-            Rect::from_min_max(pos2(cx - bar_w / 2.0, top), pos2(cx + bar_w / 2.0, plot.bottom())),
-            Rounding::same(5.0),
-            col,
+        let is_today = i == daily.len() - 1;
+        // 整列槽位都可 hover/点击，柱子窄时也好点
+        let slot_rect = Rect::from_min_max(
+            pos2(plot.left() + slot * i as f32, rect.top()),
+            pos2(plot.left() + slot * (i as f32 + 1.0), rect.bottom()),
         );
+        let resp = ui.interact(slot_rect, egui::Id::new(("trend_day", i)), Sense::click());
+        let hovered = resp.hovered();
+        if hovered {
+            ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+        }
+        let col = if is_today {
+            GREEN
+        } else if hovered {
+            BLUE
+        } else {
+            alpha(BLUE, 140)
+        };
+        if h > 0.5 {
+            p.rect_filled(
+                Rect::from_min_max(pos2(cx - bar_w / 2.0, top), pos2(cx + bar_w / 2.0, plot.bottom())),
+                Rounding::same(3.0),
+                col,
+            );
+        } else {
+            // 无记录的日期画一条基线小刻度，保持 14 天节奏可读
+            p.rect_filled(
+                Rect::from_min_max(
+                    pos2(cx - bar_w / 2.0, plot.bottom() - 2.0),
+                    pos2(cx + bar_w / 2.0, plot.bottom()),
+                ),
+                Rounding::same(1.0),
+                card2_fill(),
+            );
+        }
         p.text(
             pos2(cx, rect.bottom() - 8.0),
             Align2::CENTER_CENTER,
-            &d.label,
-            FontId::proportional(font_size(10.5)),
-            MUTED,
+            &d.date,
+            FontId::proportional(font_size(9.5)),
+            if is_today { GREEN } else { MUTED },
         );
-        points.push(pos2(cx, top));
-        if d.ms > 0 && (is_last || d.ms == max) {
+        if d.ms > 0 && (is_today || d.ms == max || hovered) {
             p.text(
                 pos2(cx, top - 3.0),
                 Align2::CENTER_BOTTOM,
                 util::fmt_ms(d.ms),
-                FontId::proportional(font_size(10.5)),
+                FontId::proportional(font_size(10.0)),
                 TEXT,
             );
         }
+        let tip = if is_today {
+            format!("今天 {}（{}）· 聆听 {}", d.date, d.label, util::fmt_ms(d.ms))
+        } else {
+            format!("{}（{}）· 聆听 {}", d.date, d.label, util::fmt_ms(d.ms))
+        };
+        if resp.on_hover_text(tip).clicked() {
+            clicked = Some(i);
+        }
     }
-    if points.len() > 1 {
-        p.add(Shape::line(
-            points,
-            Stroke::new(1.5_f32, alpha(accent(), 150)),
-        ));
-    }
+    clicked
 }
 
 #[derive(Clone, Copy)]
@@ -4434,142 +4545,109 @@ fn range_label(r: &str) -> &'static str {
     }
 }
 
-/// 生成磨砂亚克力背景纹理（Windows 11 Acrylic 风格）：
-/// 读取当前桌面壁纸并大幅缩小/模糊，叠加细颗粒磨砂噪声；透明模式下铺在窗口底层，
-/// 侧栏与内容区共用同一份背景，卡片再以半透明磨砂表面叠加其上。
-/// 读取失败时使用冷灰蓝柔和渐变兜底。
-fn build_acrylic_texture(ctx: &egui::Context) -> egui::TextureHandle {
-    let (w, h) = (384usize, 240usize);
-    let mut rgba = wallpaper_small(w, h).unwrap_or_else(|| {
-        // 柔和冷灰蓝渐变 + 低饱和色晕，避免纯黑背景显得生硬
-        let mut data = vec![0u8; w * h * 4];
-        for y in 0..h {
-            for x in 0..w {
-                let u = x as f32 / (w - 1) as f32;
-                let v = y as f32 / (h - 1) as f32;
-                let mut r = 22.0 + 20.0 * u + 6.0 * v;
-                let mut g = 27.0 + 22.0 * u + 9.0 * v;
-                let mut b = 38.0 + 32.0 * u + 14.0 * v;
-                let blob = |cx: f32, cy: f32, sx: f32, sy: f32| -> f32 {
-                    let dx = (u - cx) / sx;
-                    let dy = (v - cy) / sy;
-                    (-(dx * dx + dy * dy)).exp()
-                };
-                let b1 = blob(0.22, 0.30, 0.34, 0.42);
-                let b2 = blob(0.80, 0.72, 0.42, 0.50);
-                r += b1 * 16.0 + b2 * 26.0;
-                g += b1 * 22.0 + b2 * 18.0;
-                b += b1 * 36.0 + b2 * 34.0;
-                let i = (y * w + x) * 4;
-                data[i] = r.clamp(0.0, 255.0) as u8;
-                data[i + 1] = g.clamp(0.0, 255.0) as u8;
-                data[i + 2] = b.clamp(0.0, 255.0) as u8;
-                data[i + 3] = 255;
-            }
-        }
-        data
-    });
-    box_blur_rgba(&mut rgba, w, h, 7, 2);
-    add_frost_noise(&mut rgba);
-    let image = egui::ColorImage::from_rgba_unmultiplied([w, h], &rgba);
-    ctx.load_texture("acrylic_wallpaper", image, egui::TextureOptions::LINEAR)
-}
-
-/// 亚克力材质的细颗粒磨砂噪声：对每个像素叠加确定性的低幅度亮度扰动。
-fn add_frost_noise(data: &mut [u8]) {
-    let mut seed = 0x9E37_79B9u32;
-    for px in data.chunks_exact_mut(4) {
-        seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
-        let n = ((seed >> 24) as i32 - 128) / 28; // 约 -4..+4 的细颗粒扰动
-        for c in 0..3 {
-            px[c] = (px[c] as i32 + n).clamp(0, 255) as u8;
-        }
-        px[3] = 255;
+/// 把工作集还给系统（EmptyWorkingSet）：隐藏到托盘/最小化时调用一次。
+/// 私有内存总量不变，只是页面被移出工作集、恢复显示时按需调回；
+/// 托盘常驻期间 Argus/任务管理器看到的内存数字会明显下降。
+#[cfg(target_os = "windows")]
+fn trim_working_set() {
+    use windows::Win32::System::ProcessStatus::EmptyWorkingSet;
+    use windows::Win32::System::Threading::GetCurrentProcess;
+    unsafe {
+        let _ = EmptyWorkingSet(GetCurrentProcess());
     }
 }
 
-fn wallpaper_small(w: usize, h: usize) -> Option<Vec<u8>> {
+#[cfg(not(target_os = "windows"))]
+fn trim_working_set() {}
+
+/// 以「进程生命周期内有效」的借用切片形式加载系统字体文件。
+///
+/// epaint 0.28 对 `FontData::from_owned` 的字节会再 clone 一份给 ab_glyph，
+/// 且 FontDefinitions 本身常驻——msyh.ttc 约 19MB，整文件读入等于常驻两份。
+/// 改为只读内存映射文件并以 `from_static` 借用：页面由系统按需调入、
+/// 可被回收，私有内存几乎不占。映射故意不释放（字体与进程同寿）。
+/// 映射失败时回退为整文件读入并泄漏（仍只有一份，比 from_owned 少一份）。
+fn load_font_static(path: &str) -> Option<&'static [u8]> {
     #[cfg(target_os = "windows")]
-    let path: String = {
-        let hkcu = winreg::RegKey::predef(winreg::enums::HKEY_CURRENT_USER);
-        let key = hkcu.open_subkey("Control Panel\\Desktop").ok()?;
-        key.get_value("WallPaper").ok()?
-    };
-    #[cfg(not(target_os = "windows"))]
-    let path: String = String::new();
-    if path.trim().is_empty() || !std::path::Path::new(&path).exists() {
+    if let Some(bytes) = map_font_file(path) {
+        return Some(bytes);
+    }
+    let bytes = std::fs::read(path).ok()?;
+    if bytes.is_empty() {
         return None;
     }
-    let img = image::open(&path).ok()?.to_rgba8();
-    let small = image::imageops::resize(
-        &img,
-        w as u32,
-        h as u32,
-        image::imageops::FilterType::Triangle,
-    );
-    Some(small.into_raw())
+    Some(Box::leak(bytes.into_boxed_slice()))
 }
 
-fn box_blur_rgba(data: &mut [u8], w: usize, h: usize, radius: usize, passes: usize) {
-    let mut tmp = vec![0u8; data.len()];
-    for _ in 0..passes {
-        // 横向
-        for y in 0..h {
-            for x in 0..w {
-                let (mut sr, mut sg, mut sb) = (0u32, 0u32, 0u32);
-                let mut n = 0u32;
-                let x0 = x.saturating_sub(radius);
-                let x1 = (x + radius).min(w - 1);
-                for xx in x0..=x1 {
-                    let i = (y * w + xx) * 4;
-                    sr += data[i] as u32;
-                    sg += data[i + 1] as u32;
-                    sb += data[i + 2] as u32;
-                    n += 1;
-                }
-                let i = (y * w + x) * 4;
-                tmp[i] = (sr / n) as u8;
-                tmp[i + 1] = (sg / n) as u8;
-                tmp[i + 2] = (sb / n) as u8;
-                tmp[i + 3] = 255;
-            }
+/// 只读内存映射字体文件，返回与进程同寿的切片；句柄/视图故意泄漏不关闭。
+#[cfg(target_os = "windows")]
+fn map_font_file(path: &str) -> Option<&'static [u8]> {
+    use std::os::windows::ffi::OsStrExt;
+    use windows::core::PCWSTR;
+    use windows::Win32::Foundation::{CloseHandle, GENERIC_READ};
+    use windows::Win32::Storage::FileSystem::{
+        CreateFileW, GetFileSizeEx, FILE_ATTRIBUTE_NORMAL, FILE_SHARE_DELETE, FILE_SHARE_READ,
+        FILE_SHARE_WRITE, OPEN_EXISTING,
+    };
+    use windows::Win32::System::Memory::{
+        CreateFileMappingW, MapViewOfFile, FILE_MAP_READ, PAGE_READONLY,
+    };
+
+    let wide: Vec<u16> = std::ffi::OsStr::new(path)
+        .encode_wide()
+        .chain(std::iter::once(0))
+        .collect();
+    unsafe {
+        let file = CreateFileW(
+            PCWSTR(wide.as_ptr()),
+            GENERIC_READ.0,
+            // 共享读写删，避免挡住系统更新字体文件
+            FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+            None,
+            OPEN_EXISTING,
+            FILE_ATTRIBUTE_NORMAL,
+            None,
+        )
+        .ok()?;
+        let mut size: i64 = 0;
+        let size_ok = GetFileSizeEx(file, &mut size).is_ok() && size > 0;
+        if !size_ok {
+            let _ = CloseHandle(file);
+            return None;
         }
-        // 纵向
-        for y in 0..h {
-            let y0 = y.saturating_sub(radius);
-            let y1 = (y + radius).min(h - 1);
-            for x in 0..w {
-                let (mut sr, mut sg, mut sb) = (0u32, 0u32, 0u32);
-                let mut n = 0u32;
-                for yy in y0..=y1 {
-                    let i = (yy * w + x) * 4;
-                    sr += tmp[i] as u32;
-                    sg += tmp[i + 1] as u32;
-                    sb += tmp[i + 2] as u32;
-                    n += 1;
-                }
-                let i = (y * w + x) * 4;
-                data[i] = (sr / n) as u8;
-                data[i + 1] = (sg / n) as u8;
-                data[i + 2] = (sb / n) as u8;
-                data[i + 3] = 255;
+        let mapping = match CreateFileMappingW(file, None, PAGE_READONLY, 0, 0, PCWSTR::null()) {
+            Ok(m) => m,
+            Err(_) => {
+                let _ = CloseHandle(file);
+                return None;
             }
+        };
+        let view = MapViewOfFile(mapping, FILE_MAP_READ, 0, 0, 0);
+        if view.Value.is_null() {
+            let _ = CloseHandle(mapping);
+            let _ = CloseHandle(file);
+            return None;
         }
+        // 成功后故意不关闭 file/mapping、不解除视图：切片需活到进程结束。
+        Some(std::slice::from_raw_parts(
+            view.Value as *const u8,
+            size as usize,
+        ))
     }
 }
 
 fn install_fonts(ctx: &egui::Context) {
     let mut fonts = FontDefinitions::default();
-    // WinUI 3 字体栈：拉丁字符优先 Segoe UI Variable（Windows 11 系统字体），中文回退微软雅黑 UI
+    // WinUI 3 字体栈：拉丁字符优先 Segoe UI Variable（Windows 11 系统字体），中文回退微软雅黑
     let mut latin_name: Option<String> = None;
     for path in [
         "C:\\Windows\\Fonts\\SegUIVar.ttf",
         "C:\\Windows\\Fonts\\segoeui.ttf",
     ] {
-        if let Ok(bytes) = std::fs::read(path) {
+        if let Some(bytes) = load_font_static(path) {
             fonts
                 .font_data
-                .insert("winui_latin".to_owned(), FontData::from_owned(bytes));
+                .insert("winui_latin".to_owned(), FontData::from_static(bytes));
             latin_name = Some("winui_latin".to_owned());
             break;
         }
@@ -4582,10 +4660,23 @@ fn install_fonts(ctx: &egui::Context) {
         "C:\\Windows\\Fonts\\simhei.ttf",
         "C:\\Windows\\Fonts\\simsun.ttc",
     ] {
-        if let Ok(bytes) = std::fs::read(path) {
-            fonts.font_data.insert("cjk".to_owned(), FontData::from_owned(bytes));
+        if let Some(bytes) = load_font_static(path) {
+            fonts
+                .font_data
+                .insert("cjk".to_owned(), FontData::from_static(bytes));
             cjk_name = Some("cjk".to_owned());
             break;
+        }
+    }
+    // 系统拉丁+中文都就绪时，内置 Ubuntu-Light / Hack 已被完全遮蔽
+    // （Proportional 首选 Segoe、次选雅黑；Monospace 本应用未实际使用），
+    // 从定义中移除可少常驻约 0.67MB 静态字体数据。
+    // NotoEmoji / emoji-icon 保留：曲名里的 emoji 与 ↻ ↗ ♪ ✕ 等符号靠它们回退。
+    if latin_name.is_some() && cjk_name.is_some() {
+        fonts.font_data.remove("Ubuntu-Light");
+        fonts.font_data.remove("Hack");
+        for fam in fonts.families.values_mut() {
+            fam.retain(|name| name != "Ubuntu-Light" && name != "Hack");
         }
     }
     if let Some(fam) = fonts.families.get_mut(&FontFamily::Proportional) {
@@ -4601,6 +4692,8 @@ fn install_fonts(ctx: &egui::Context) {
             fam.push(cjk.clone());
         }
     }
+    // Phosphor Icons（MIT）线性图标库：作为工具图标统一来源，追加在比例字体回退链末尾。
+    egui_phosphor::add_to_fonts(&mut fonts, egui_phosphor::Variant::Regular);
     ctx.set_fonts(fonts);
 }
 
@@ -4608,8 +4701,8 @@ fn install_visuals(ctx: &egui::Context) {
     let mut v = egui::Visuals::dark();
     v.panel_fill = background();
     v.window_fill = card_fill();
-    v.extreme_bg_color = Color32::from_rgb(24, 28, 35);
-    v.faint_bg_color = Color32::from_rgb(36, 41, 50);
+    v.extreme_bg_color = Color32::from_rgb(29, 34, 44);
+    v.faint_bg_color = Color32::from_rgb(42, 48, 61);
     v.override_text_color = Some(TEXT);
     v.widgets.noninteractive.bg_stroke = Stroke::new(1.0_f32, border_soft());
     v.widgets.noninteractive.rounding = Rounding::same(4.0);
@@ -4656,7 +4749,7 @@ fn apply_accent_visuals(ctx: &egui::Context) {
         style.visuals.faint_bg_color = if transparency_on() {
             Color32::from_rgba_unmultiplied(85, 93, 110, 110)
         } else {
-            Color32::from_rgb(36, 41, 50)
+            Color32::from_rgb(42, 48, 61)
         };
     });
 }
@@ -4769,24 +4862,11 @@ fn find_main_window_ptr() -> Option<usize> {
     search.found
 }
 
-fn show_main_window_native(hwnd_ptr: usize) {
-    use windows::Win32::Foundation::HWND;
-    use windows::Win32::Graphics::Gdi::{InvalidateRect, UpdateWindow};
-    use windows::Win32::UI::WindowsAndMessaging::{
-        IsIconic, SetForegroundWindow, ShowWindow, SW_RESTORE, SW_SHOW,
-    };
-
-    let hwnd = HWND(hwnd_ptr as *mut std::ffi::c_void);
-    unsafe {
-        if IsIconic(hwnd).as_bool() {
-            let _ = ShowWindow(hwnd, SW_RESTORE);
-        } else {
-            let _ = ShowWindow(hwnd, SW_SHOW);
-        }
-        let _ = InvalidateRect(Some(hwnd), None, true);
-        let _ = UpdateWindow(hwnd);
-        let _ = SetForegroundWindow(hwnd);
-    }
+fn show_main_window_native(_hwnd_ptr: usize) {
+    // 必须把恢复请求交回事件循环线程，通过 winit 的 set_visible / focus_window
+    // 恢复窗口；若在这里直接 Win32 ShowWindow，winit 内部 VISIBLE 标志仍为
+    // false，之后点最大化/最小化/双击标题栏会触发 apply_diff 把窗口重新隐藏。
+    crate::native::request_restore();
 }
 
 fn request_app_exit_native(hwnd_ptr: usize) {
@@ -4833,108 +4913,99 @@ fn build_tray_icon() -> anyhow::Result<tray_icon::TrayIcon> {
     Ok(tray)
 }
 
-/// 程序化生成 64×64 窗口图标：黑底圆角方形 + 青蓝紫渐变音柱与音符
+/// 程序化生成 64×64 窗口/托盘图标：与 draw_logo / assets/app.ico 同一套几何
+/// （深色圆角方形底 + 3 根蓝色柱条 + 绿色音符，64 网格坐标见 draw_logo）。
+/// 4×4 超采样抗锯齿，无新依赖。
 fn build_app_icon() -> egui::IconData {
     let size = 64u32;
     let mut rgba = vec![0u8; (size * size * 4) as usize];
-    let mut set = |x: i32, y: i32, c: Color32, a: f32| {
-        if x < 0 || y < 0 || x >= size as i32 || y >= size as i32 {
-            return;
+
+    // 点是否在圆角矩形内
+    let in_rounded = |x: f32, y: f32, x0: f32, y0: f32, w: f32, h: f32, r: f32| -> bool {
+        if x < x0 || x > x0 + w || y < y0 || y > y0 + h {
+            return false;
         }
-        let idx = ((y as u32 * size + x as u32) * 4) as usize;
-        let old_a = rgba[idx + 3] as f32 / 255.0;
-        let new_a = a + old_a * (1.0 - a);
-        if new_a <= 0.0 {
-            return;
+        let cx = x.clamp(x0 + r, x0 + w - r);
+        let cy = y.clamp(y0 + r, y0 + h - r);
+        (x - cx).powi(2) + (y - cy).powi(2) <= r * r
+    };
+    // 点是否在凸多边形（音符旗）内：叉积同号
+    let flag_pts = [(56.0, 20.0), (61.5, 24.0), (61.5, 32.5), (56.0, 28.5)];
+    let in_flag = |x: f32, y: f32| -> bool {
+        let mut sign = 0.0_f32;
+        for i in 0..flag_pts.len() {
+            let (x1, y1) = flag_pts[i];
+            let (x2, y2) = flag_pts[(i + 1) % flag_pts.len()];
+            let cross = (x2 - x1) * (y - y1) - (y2 - y1) * (x - x1);
+            if cross != 0.0 {
+                if sign == 0.0 {
+                    sign = cross;
+                } else if (cross < 0.0) != (sign < 0.0) {
+                    return false;
+                }
+            }
         }
-        let blend = |nc: u8, oc: u8| -> u8 {
-            (((nc as f32) * a + (oc as f32) * old_a * (1.0 - a)) / new_a).round() as u8
+        true
+    };
+    // 倾斜椭圆音符头：把点反向旋转 18° 后做椭圆方程判定
+    let in_head = |x: f32, y: f32| -> bool {
+        let rot = 18.0_f32.to_radians();
+        let (dx, dy) = (x - 47.0, y - 46.0);
+        let ex = dx * rot.cos() - dy * rot.sin();
+        let ey = dx * rot.sin() + dy * rot.cos();
+        (ex / 7.5).powi(2) + (ey / 5.5).powi(2) <= 1.0
+    };
+
+    // 单个采样点的颜色（预乘 alpha，0..=1），按底→边框→柱条→音符顺序叠加
+    let sample = |x: f32, y: f32| -> [f32; 4] {
+        let mut px = [0.0_f32; 4];
+        let mut over = |c: Color32, a: f32| {
+            let a = a.clamp(0.0, 1.0);
+            px[0] = c.r() as f32 / 255.0 * a + px[0] * (1.0 - a);
+            px[1] = c.g() as f32 / 255.0 * a + px[1] * (1.0 - a);
+            px[2] = c.b() as f32 / 255.0 * a + px[2] * (1.0 - a);
+            px[3] = a + px[3] * (1.0 - a);
         };
-        rgba[idx] = blend(c.r(), rgba[idx]);
-        rgba[idx + 1] = blend(c.g(), rgba[idx + 1]);
-        rgba[idx + 2] = blend(c.b(), rgba[idx + 2]);
-        rgba[idx + 3] = (new_a * 255.0).round() as u8;
+        if in_rounded(x, y, 0.0, 0.0, 64.0, 64.0, 14.0) {
+            over(Color32::from_rgb(28, 33, 43), 1.0);
+            if !in_rounded(x, y, 2.0, 2.0, 60.0, 60.0, 12.0) {
+                over(BORDER_SOFT, 1.0);
+            }
+        }
+        for (bx, h, a) in [(9.0, 13.0, 140.0), (18.0, 21.0, 195.0), (27.0, 29.0, 255.0)] {
+            if in_rounded(x, y, bx, 49.0 - h, 6.0, h, 3.0) {
+                over(BLUE, a / 255.0);
+            }
+        }
+        if in_flag(x, y) || in_rounded(x, y, 52.0, 20.0, 4.0, 26.0, 2.0) || in_head(x, y) {
+            over(GREEN, 1.0);
+        }
+        px
     };
 
-    let cyan = Color32::from_rgb(34, 211, 238);
-    let blue = Color32::from_rgb(59, 130, 246);
-    let purple = Color32::from_rgb(168, 85, 247);
-
-    for y in 0..size as i32 {
-        for x in 0..size as i32 {
-            // 圆角方形蒙版（半径 14）
-            let fx = x as f32 + 0.5;
-            let fy = y as f32 + 0.5;
-            let r = 14.0f32;
-            let dx = ((fx - r).max(0.0)).powi(2) + ((fx - (size as f32 - r)).max(0.0)).powi(2);
-            let dy = ((fy - r).max(0.0)).powi(2) + ((fy - (size as f32 - r)).max(0.0)).powi(2);
-            let inside = if (fx < r || fx > size as f32 - r) && (fy < r || fy > size as f32 - r) {
-                dx + dy <= r * r
-            } else {
-                true
-            };
-            if inside {
-                // 背景近黑
-                set(x, y, Color32::from_rgb(8, 9, 12), 1.0);
-            }
-        }
-    }
-
-    // 圆角矩形状绘制辅助
-    let mut rounded_rect = |x0: f32, y0: f32, w: f32, h: f32, rad: f32, col: Color32| {
-        for y in 0..size as i32 {
-            for x in 0..size as i32 {
-                let fx = x as f32 + 0.5;
-                let fy = y as f32 + 0.5;
-                if fx < x0 || fx > x0 + w || fy < y0 || fy > y0 + h {
-                    continue;
-                }
-                let cx = fx.clamp(x0 + rad, x0 + w - rad);
-                let cy = fy.clamp(y0 + rad, y0 + h - rad);
-                if (fx - cx).powi(2) + (fy - cy).powi(2) <= rad * rad + 0.5 {
-                    set(x, y, col, 1.0);
+    const SS: u32 = 4; // 每轴超采样数
+    for y in 0..size {
+        for x in 0..size {
+            let mut acc = [0.0_f32; 4];
+            for sy in 0..SS {
+                for sx in 0..SS {
+                    let px = sample(
+                        x as f32 + (sx as f32 + 0.5) / SS as f32,
+                        y as f32 + (sy as f32 + 0.5) / SS as f32,
+                    );
+                    for i in 0..4 {
+                        acc[i] += px[i];
+                    }
                 }
             }
-        }
-    };
-
-    // 两根音柱
-    rounded_rect(18.0, 34.0, 7.0, 16.0, 3.0, cyan);
-    rounded_rect(28.0, 24.0, 7.0, 26.0, 3.0, blue);
-
-    // 音符头
-    for y in 0..size as i32 {
-        for x in 0..size as i32 {
-            let dx = x as f32 + 0.5 - 43.0;
-            let dy = y as f32 + 0.5 - 45.0;
-            if dx * dx + dy * dy <= 7.2 * 7.2 {
-                set(x, y, purple, 1.0);
-            }
-        }
-    }
-    // 音符竖杆（紫→蓝渐变）
-    for y in 0..size as i32 {
-        for x in 0..size as i32 {
-            let fx = x as f32 + 0.5;
-            let fy = y as f32 + 0.5;
-            if fx >= 45.0 && fx <= 50.0 && fy >= 16.0 && fy <= 45.0 {
-                let t = ((fy - 16.0) / 29.0).clamp(0.0, 1.0);
-                set(x, y, lerp_color(blue, purple, t), 1.0);
-            }
-        }
-    }
-    // 音符旗
-    for y in 0..size as i32 {
-        for x in 0..size as i32 {
-            let fx = x as f32 + 0.5;
-            let fy = y as f32 + 0.5;
-            let dx = fx - 48.0;
-            let dy = fy - 19.0;
-            if dx >= 0.0 && dx <= 11.0 && dy >= -4.0 && dy <= 6.0 {
-                let curve = 19.0 - (dx * 0.20) + (dy * 0.25);
-                if (fy - curve).abs() <= 2.6 {
-                    set(x, y, blue, 1.0);
+            let n = (SS * SS) as f32;
+            let a = acc[3] / n;
+            let idx = ((y * size + x) * 4) as usize;
+            if a > 0.0 {
+                for i in 0..3 {
+                    rgba[idx + i] = (acc[i] / n / a * 255.0).round().clamp(0.0, 255.0) as u8;
                 }
+                rgba[idx + 3] = (a * 255.0).round() as u8;
             }
         }
     }

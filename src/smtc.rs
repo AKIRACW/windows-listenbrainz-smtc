@@ -489,14 +489,15 @@ fn decode_image(bytes: &[u8], max_side: u32) -> Option<ImageData> {
     })
 }
 
-/// 从 SMTC 会话媒体属性读取专辑封面（缩略图），解码并缩放到最长边 320px。
+/// 从 SMTC 会话媒体属性读取专辑封面（缩略图），解码并缩放到最长边 128px。
+/// 底栏只显示 36 逻辑像素（HiDPI 下约 72~108 物理像素），128px 足够清晰且常驻内存更小。
 fn fetch_cover(session: &Session) -> Option<ImageData> {
     let op = session.TryGetMediaPropertiesAsync().ok()?;
     let props = wait_op(&op).ok()?;
     let thumb = props.Thumbnail().ok()?;
     let stream_op = thumb.OpenReadAsync().ok()?;
     let bytes = read_async_stream(&stream_op)?;
-    decode_image(&bytes, 320)
+    decode_image(&bytes, 128)
 }
 
 /// 解析会话应用图标：
@@ -508,14 +509,16 @@ fn fetch_app_icon(app_id: &str) -> Option<ImageData> {
     }
     if let Ok(info) = AppInfo::GetFromAppUserModelId(&HSTRING::from(app_id)) {
         if let Ok(di) = info.DisplayInfo() {
+            // 请求高分辨率 Logo 再降采样到 128px：MSIX 的 Square44x44 资源只有 48px
+            // 且自带大片留白/白底，直接 64px 会糊成“小占位图”。
             if let Ok(logo) = di.GetLogo(Size {
-                Width: 64.0,
-                Height: 64.0,
+                Width: 256.0,
+                Height: 256.0,
             }) {
                 if let Ok(op) = logo.OpenReadAsync() {
                     if let Some(bytes) = read_async_stream(&op) {
-                        if let Some(img) = decode_image(&bytes, 96) {
-                            return Some(img);
+                        if let Some(img) = decode_image(&bytes, 128) {
+                            return Some(normalize_app_icon(img));
                         }
                     }
                 }
@@ -527,7 +530,249 @@ fn fetch_app_icon(app_id: &str) -> Option<ImageData> {
     } else {
         find_executable_for_aumid(app_id)?
     };
-    extract_exe_icon(&exe)
+    extract_exe_icon(&exe).map(normalize_app_icon)
+}
+
+/// 会话应用图标统一规整为 64×64：
+/// - MSIX 的 Square44x44 / Square150 Logo 往往自带大片安全区留白或纯白底板，
+///   直接按 28px 渲染时图形会缩成“占位符”一样的小点。这里识别出浅色底板/透明留白，
+///   裁剪出真实图形后重新居中放大（白底深色单色图形放到统一浅色圆角底板上，
+///   彩色透明图形保持透明底），正常满幅应用图标原样保留。
+const APP_ICON_SIZE: u32 = 64;
+
+fn normalize_app_icon(img: ImageData) -> ImageData {
+    let Some(src) =
+        image::RgbaImage::from_raw(img.width, img.height, (*img.rgba).clone())
+    else {
+        return img;
+    };
+    let out = normalize_app_icon_rgba(&src);
+    ImageData {
+        width: out.width(),
+        height: out.height(),
+        rgba: Arc::new(out.into_raw()),
+    }
+}
+
+fn normalize_app_icon_rgba(src: &image::RgbaImage) -> image::RgbaImage {
+    let (w, h) = src.dimensions();
+    if w < 8 || h < 8 {
+        return src.clone();
+    }
+    let Some((ax0, ay0, ax1, ay1)) = alpha_bbox(src, 24) else {
+        return src.clone();
+    };
+    let (aw, ah) = (ax1 - ax0 + 1, ay1 - ay0 + 1);
+    if (aw as f32 / w as f32).max(ah as f32 / h as f32) < 0.78 {
+        // 透明留白：裁剪真实图形并居中放大
+        let crop = image::imageops::crop_imm(src, ax0, ay0, aw, ah).to_image();
+        let (mut sr, mut sg, mut sb, mut n) = (0u64, 0u64, 0u64, 0u64);
+        for p in crop.pixels() {
+            if p[3] > 128 {
+                sr += p[0] as u64;
+                sg += p[1] as u64;
+                sb += p[2] as u64;
+                n += 1;
+            }
+        }
+        if n == 0 {
+            return src.clone();
+        }
+        let (r, g, b) = ((sr / n) as u8, (sg / n) as u8, (sb / n) as u8);
+        let luma = (r as u32 * 299 + g as u32 * 587 + b as u32 * 114) / 1000;
+        let chroma = r.max(g).max(b) - r.min(g).min(b);
+        if luma < 130 && chroma < 55 {
+            // 深色单色图形（如 Apple Music 的黑色音符）：放到浅色圆角底板上，避免在深色界面里看不清
+            let mut plate = rounded_plate(APP_ICON_SIZE, 14.0, [245, 245, 247]);
+            let glyph = resize_premultiplied(&crop, 42);
+            overlay_center(&mut plate, &glyph);
+            return plate;
+        }
+        // 彩色透明图形（如 Salt Player 的蓝色标志）：保持透明底居中放大
+        let mut canvas = image::RgbaImage::new(APP_ICON_SIZE, APP_ICON_SIZE);
+        let glyph = resize_premultiplied(&crop, 48);
+        overlay_center(&mut canvas, &glyph);
+        return canvas;
+    }
+
+    // 满幅浅色底板 + 居中很小的深色图形（Square44x44 白牌图标）
+    let mut sr = 0u64;
+    let mut sg = 0u64;
+    let mut sb = 0u64;
+    let mut bn = 0u64;
+    for (x, y, p) in src.enumerate_pixels() {
+        let edge = x < 2 || y < 2 || x + 2 >= w || y + 2 >= h;
+        if edge && p[3] > 200 {
+            sr += p[0] as u64;
+            sg += p[1] as u64;
+            sb += p[2] as u64;
+            bn += 1;
+        }
+    }
+    if bn == 0 {
+        return src.clone();
+    }
+    let bg = [(sr / bn) as u8, (sg / bn) as u8, (sb / bn) as u8];
+    let bg_luma = (bg[0] as u32 * 299 + bg[1] as u32 * 587 + bg[2] as u32 * 114) / 1000;
+    if bg_luma <= 150 {
+        return src.clone();
+    }
+    let mut near = 0u64;
+    for (x, y, p) in src.enumerate_pixels() {
+        let edge = x < 2 || y < 2 || x + 2 >= w || y + 2 >= h;
+        if edge && p[3] > 200 && color_dist(p, bg) <= 90 {
+            near += 1;
+        }
+    }
+    if (near as f32 / bn as f32) < 0.55 {
+        return src.clone();
+    }
+    let Some((gx0, gy0, gx1, gy1)) = glyph_bbox(src, bg) else {
+        return src.clone();
+    };
+    let (gw, gh) = (gx1 - gx0 + 1, gy1 - gy0 + 1);
+    if (gw as f32 / w as f32).max(gh as f32 / h as f32) >= 0.75 {
+        return src.clone();
+    }
+    let crop = image::imageops::crop_imm(src, gx0, gy0, gw, gh).to_image();
+    let mut plate = rounded_plate(APP_ICON_SIZE, 14.0, bg);
+    let glyph = resize_premultiplied(&crop, 42);
+    overlay_center(&mut plate, &glyph);
+    plate
+}
+
+fn alpha_bbox(src: &image::RgbaImage, threshold: u8) -> Option<(u32, u32, u32, u32)> {
+    let (w, h) = src.dimensions();
+    let (mut x0, mut y0, mut x1, mut y1) = (w, h, 0u32, 0u32);
+    let mut found = false;
+    for (x, y, p) in src.enumerate_pixels() {
+        if p[3] >= threshold {
+            found = true;
+            x0 = x0.min(x);
+            y0 = y0.min(y);
+            x1 = x1.max(x);
+            y1 = y1.max(y);
+        }
+    }
+    found.then_some((x0, y0, x1, y1))
+}
+
+fn color_dist(p: &image::Rgba<u8>, bg: [u8; 3]) -> u32 {
+    (p[0] as i32 - bg[0] as i32).unsigned_abs()
+        + (p[1] as i32 - bg[1] as i32).unsigned_abs()
+        + (p[2] as i32 - bg[2] as i32).unsigned_abs()
+}
+
+fn glyph_bbox(src: &image::RgbaImage, bg: [u8; 3]) -> Option<(u32, u32, u32, u32)> {
+    let (w, h) = src.dimensions();
+    let (mut x0, mut y0, mut x1, mut y1) = (w, h, 0u32, 0u32);
+    let mut found = false;
+    for (x, y, p) in src.enumerate_pixels() {
+        if p[3] > 128 && color_dist(p, bg) > 120 {
+            found = true;
+            x0 = x0.min(x);
+            y0 = y0.min(y);
+            x1 = x1.max(x);
+            y1 = y1.max(y);
+        }
+    }
+    found.then(|| {
+        let pad = 1;
+        (
+            x0.saturating_sub(pad),
+            y0.saturating_sub(pad),
+            (x1 + pad).min(w - 1),
+            (y1 + pad).min(h - 1),
+        )
+    })
+}
+
+/// 生成带抗锯齿圆角的纯色底板
+fn rounded_plate(size: u32, radius: f32, rgb: [u8; 3]) -> image::RgbaImage {
+    let mut out = image::RgbaImage::new(size, size);
+    let half = size as f32 / 2.0;
+    let inner = (half - radius).max(0.0);
+    for y in 0..size {
+        for x in 0..size {
+            let px = (x as f32 + 0.5 - half).abs();
+            let py = (y as f32 + 0.5 - half).abs();
+            let qx = px - inner;
+            let qy = py - inner;
+            let d = (qx.max(0.0).powi(2) + qy.max(0.0).powi(2)).sqrt()
+                + qx.max(qy).min(0.0)
+                - radius;
+            let a = (0.5 - d).clamp(0.0, 1.0);
+            out.put_pixel(
+                x,
+                y,
+                image::Rgba([rgb[0], rgb[1], rgb[2], (a * 255.0).round() as u8]),
+            );
+        }
+    }
+    out
+}
+
+/// 以最长边为 limit 等比缩放，使用预乘 alpha 避免透明图形边缘产生黑边
+fn resize_premultiplied(src: &image::RgbaImage, limit: u32) -> image::RgbaImage {
+    let (w, h) = src.dimensions();
+    let scale = limit as f32 / w.max(h).max(1) as f32;
+    let nw = ((w as f32 * scale).round() as u32).max(1);
+    let nh = ((h as f32 * scale).round() as u32).max(1);
+    if nw == w && nh == h {
+        return src.clone();
+    }
+    let mut prem = src.clone();
+    for p in prem.pixels_mut() {
+        let a = p[3] as u32;
+        p[0] = ((p[0] as u32 * a + 127) / 255) as u8;
+        p[1] = ((p[1] as u32 * a + 127) / 255) as u8;
+        p[2] = ((p[2] as u32 * a + 127) / 255) as u8;
+    }
+    let mut out = image::imageops::resize(&prem, nw, nh, image::imageops::FilterType::Lanczos3);
+    for p in out.pixels_mut() {
+        let a = p[3] as u32;
+        if a == 0 {
+            p[0] = 0;
+            p[1] = 0;
+            p[2] = 0;
+        } else {
+            p[0] = ((p[0] as u32 * 255 + a / 2) / a).min(255) as u8;
+            p[1] = ((p[1] as u32 * 255 + a / 2) / a).min(255) as u8;
+            p[2] = ((p[2] as u32 * 255 + a / 2) / a).min(255) as u8;
+        }
+    }
+    out
+}
+
+/// 把 src 居中叠到 dst 上（straight-alpha over，正确更新目标 alpha）
+fn overlay_center(dst: &mut image::RgbaImage, src: &image::RgbaImage) {
+    let (dw, dh) = dst.dimensions();
+    let (sw, sh) = src.dimensions();
+    let ox = dw.saturating_sub(sw) / 2;
+    let oy = dh.saturating_sub(sh) / 2;
+    for (x, y, p) in src.enumerate_pixels() {
+        let (dx, dy) = (x + ox, y + oy);
+        if dx >= dw || dy >= dh || p[3] == 0 {
+            continue;
+        }
+        let d = dst.get_pixel_mut(dx, dy);
+        let sa = p[3] as u32;
+        let da = d[3] as u32;
+        let inv = 255 - sa;
+        let oa = sa + (da * inv + 127) / 255;
+        if oa == 0 {
+            continue;
+        }
+        let blend = |s: u8, dv: u8| -> u8 {
+            let sp = s as u32 * sa;
+            let dp = dv as u32 * da * inv / 255;
+            (((sp + dp) + oa / 2) / oa).min(255) as u8
+        };
+        d[0] = blend(p[0], d[0]);
+        d[1] = blend(p[1], d[1]);
+        d[2] = blend(p[2], d[2]);
+        d[3] = oa as u8;
+    }
 }
 
 fn aumid_tokens(aumid: &str) -> Vec<String> {

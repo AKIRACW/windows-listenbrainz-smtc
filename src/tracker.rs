@@ -248,10 +248,14 @@ impl Tracker {
         let key = snap.key.clone();
         let duration_ms = snap.duration_ms.max(0);
         let thr = threshold_ms(duration_ms, self.config.threshold_percent);
-        // 若在曲目中段才首次发现（如守护进程刚启动），回推大致开始时间
+        // 若在曲目中段才首次发现（如守护进程刚启动），回推大致开始时间，
+        // 并把已播进度计入聆听时长（封顶到门槛）：用户多半从头听起，
+        // 否则中途启动守护进程会让这首歌永远达不到门槛而漏报。
+        // 代价：手动拖进度条到后段再被首次发现时也会被计入，可接受。
         let pos_ms = snap.position_ms.max(0);
         let back_secs = (pos_ms / 1000).min(3600);
         let started_at = now_unix - back_secs;
+        let credited_ms = pos_ms.min(thr);
 
         let new_play = NewPlay {
             app_id: &snap.app_id,
@@ -279,12 +283,36 @@ impl Tracker {
             }
         };
 
+        if credited_ms > 0 {
+            if let Ok(conn) = self.db.lock() {
+                let _ = store::update_progress(&conn, play_id, credited_ms);
+            }
+        }
+
         if self.config.playing_now && !self.config.token.is_empty() {
             let lb_meta = ListenMeta::from_track(meta, duration_ms, &snap.app_name);
             let payload = listenbrainz::build_payload("playing_now", &lb_meta, None);
             if let Ok(conn) = self.db.lock() {
                 if let Err(e) = store::enqueue_outbox(&conn, "playing_now", &payload, now_unix) {
                     crate::log::error(&format!("写入 playing_now 队列失败: {e:#}"));
+                }
+            }
+        }
+
+        // 首次发现时已播进度已达门槛：立即入队 single，避免曲目随即结束时漏报。
+        let mut scrobbled = false;
+        if credited_ms >= thr && !self.config.token.is_empty() {
+            let lb_meta = ListenMeta::from_track(meta, duration_ms, &snap.app_name);
+            let payload = listenbrainz::build_payload("single", &lb_meta, Some(started_at));
+            if let Ok(conn) = self.db.lock() {
+                match store::enqueue_outbox(&conn, "single", &payload, now_unix) {
+                    Ok(_) => {
+                        let _ = store::mark_scrobbled(&conn, play_id, now_unix);
+                        scrobbled = true;
+                    }
+                    Err(e) => {
+                        crate::log::error(&format!("写入上报队列失败: {e:#}"));
+                    }
                 }
             }
         }
@@ -305,10 +333,12 @@ impl Tracker {
                 app_name: snap.app_name.clone(),
                 duration_ms,
                 started_at,
-                listened_ms: 0,
+                listened_ms: credited_ms,
                 threshold_ms: thr,
-                threshold_hit: false,
-                scrobbled: false,
+                // 入队失败时保持 false，让后续 tick 重试上报。
+                threshold_hit: credited_ms >= thr
+                    && (scrobbled || self.config.token.is_empty()),
+                scrobbled,
                 last_tick: now_i,
                 last_db_update: now_i,
                 last_pos_ms: pos_ms,

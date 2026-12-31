@@ -55,6 +55,8 @@ pub fn open() -> Result<Db> {
     conn.busy_timeout(Duration::from_secs(5))?;
     conn.pragma_update(None, "journal_mode", "WAL")?;
     conn.pragma_update(None, "synchronous", "NORMAL")?;
+    // 页缓存上限 512KB（默认约 2MB）；本应用查询量小，足够且省常驻内存
+    conn.pragma_update(None, "cache_size", -512)?;
     conn.execute_batch(SCHEMA)?;
     Ok(Arc::new(Mutex::new(conn)))
 }

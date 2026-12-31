@@ -1,4 +1,4 @@
-//! 极简日志：同时输出到控制台和 `<项目目录>/data/app.log`。
+//! 极简日志：同时输出到控制台和 `%APPDATA%\windows-listenbrainz-smtc\data\app.log`。
 //! 无控制台（GUI 子系统）时忽略 stdout 写入错误，不 panic。
 
 use std::fs::OpenOptions;

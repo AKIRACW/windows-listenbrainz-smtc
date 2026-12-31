@@ -6,6 +6,8 @@ pub mod engine;
 pub mod gui;
 pub mod listenbrainz;
 pub mod log;
+pub mod native;
+pub mod single_instance;
 pub mod smtc;
 pub mod stats;
 pub mod store;

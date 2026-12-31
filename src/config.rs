@@ -1,12 +1,94 @@
-//! 本地配置：`<项目目录>/config.toml`。数据目录为 `<项目目录>/data/`。
+//! 本地配置：`%APPDATA%\windows-listenbrainz-smtc\config.toml`，
+//! 数据目录为同目录下的 `data/`。
+//!
+//! 旧版把配置/数据放在项目目录（编译时路径 `CARGO_MANIFEST_DIR`），
+//! 分发 exe 到其他电脑会写到不存在的路径。首次运行新版时
+//! `ensure_storage_migrated` 会把旧文件复制到新目录（不删除旧文件）。
+//! 设置环境变量 `WINDOWS_LISTENBRAINZ_SMTC_HOME` 可指定其他目录
+//! （便携模式 / 测试）。
 
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
 use std::fs;
 use std::path::PathBuf;
 
+/// 应用数据根目录：环境变量覆盖 > %APPDATA% > %LOCALAPPDATA% > exe 所在目录。
 pub fn app_dir() -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+    if let Some(dir) = std::env::var_os("WINDOWS_LISTENBRAINZ_SMTC_HOME") {
+        if !dir.is_empty() {
+            return PathBuf::from(dir);
+        }
+    }
+    for var in ["APPDATA", "LOCALAPPDATA"] {
+        if let Some(base) = std::env::var_os(var) {
+            if !base.is_empty() {
+                return PathBuf::from(base).join("windows-listenbrainz-smtc");
+            }
+        }
+    }
+    // 极端情况（无 APPDATA）：退回 exe 所在目录，至少行为可预期。
+    std::env::current_exe()
+        .ok()
+        .and_then(|exe| exe.parent().map(|dir| dir.to_path_buf()))
+        .unwrap_or_else(|| PathBuf::from("."))
+}
+
+/// 旧版存储位置（迁移来源）：编译时项目目录，以及 exe 所在目录
+/// （便携包把 config.toml 放在 exe 旁边的情形）。
+fn legacy_dirs() -> Vec<PathBuf> {
+    let mut dirs = vec![PathBuf::from(env!("CARGO_MANIFEST_DIR"))];
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(dir) = exe.parent() {
+            let dir = dir.to_path_buf();
+            if !dirs.contains(&dir) {
+                dirs.push(dir);
+            }
+        }
+    }
+    let current = app_dir();
+    dirs.retain(|dir| dir != &current);
+    dirs
+}
+
+/// 首次运行新版时，把旧版的 config.toml / data/history.db(+wal/shm) /
+/// data/app.log 复制到新目录。目标已存在时跳过，旧文件保留不删。
+/// 返回实际迁移到的目标路径列表（供调用方打日志）。
+/// 注意：应在打开数据库之前调用；迁移时请先退出旧版实例，
+/// 否则复制到的数据库可能不是最新状态。
+pub fn ensure_storage_migrated() -> Result<Vec<PathBuf>> {
+    let dest_root = app_dir();
+    fs::create_dir_all(dest_root.join("data"))
+        .with_context(|| format!("创建数据目录失败: {}", dest_root.display()))?;
+
+    // (旧目录下的相对路径, 新目录下的相对路径)
+    let files: [(&str, &str); 5] = [
+        ("config.toml", "config.toml"),
+        ("data/history.db", "data/history.db"),
+        ("data/history.db-wal", "data/history.db-wal"),
+        ("data/history.db-shm", "data/history.db-shm"),
+        ("data/app.log", "data/app.log"),
+    ];
+
+    let mut migrated = Vec::new();
+    for legacy in legacy_dirs() {
+        // 只从第一个真正有旧配置/数据库的目录迁移，避免混搭两个来源。
+        let has_legacy_data =
+            legacy.join("config.toml").exists() || legacy.join("data").join("history.db").exists();
+        if !has_legacy_data {
+            continue;
+        }
+        for (src_rel, dst_rel) in files {
+            let src = legacy.join(src_rel);
+            let dst = dest_root.join(dst_rel);
+            if src.exists() && !dst.exists() {
+                fs::copy(&src, &dst)
+                    .with_context(|| format!("迁移 {} 到 {} 失败", src.display(), dst.display()))?;
+                migrated.push(dst);
+            }
+        }
+        break;
+    }
+    Ok(migrated)
 }
 
 pub fn config_path() -> PathBuf {
@@ -102,7 +184,7 @@ pub struct Config {
     /// 界面主题强调色（`#RRGGBB`）
     #[serde(default = "default_accent_color")]
     pub accent_color: String,
-    /// Windows 11 透明效果（Mica / 亚克力半透明表面），对应系统设置「透明效果」
+    /// Windows 11 透明效果（DWM Mica 系统背景 + 半透明面板），对应系统设置「透明效果」
     #[serde(default = "default_true")]
     pub transparency: bool,
 }

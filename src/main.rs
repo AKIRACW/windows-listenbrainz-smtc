@@ -7,7 +7,9 @@
 //! - 每个会话（App ID）有独立统计开关，可用 `disable / enable` 管理；
 //! - 无有效元数据（缺标题或艺人）的会话不统计。
 
-use windows_listenbrainz_smtc::{config, engine, listenbrainz, log, smtc, stats, store, util};
+use windows_listenbrainz_smtc::{
+    config, engine, listenbrainz, log, single_instance, smtc, stats, store, util,
+};
 
 use anyhow::{bail, Result};
 use config::Config;
@@ -34,7 +36,8 @@ const HELP: &str = r#"windows-listenbrainz-smtc — Windows SMTC 音乐播放统
   recent [N]          最近 N 条播放记录（默认 10）
   help                显示本帮助
 
-数据文件（均在项目目录下）:
+数据文件（位于 %APPDATA%\windows-listenbrainz-smtc\，可用环境变量
+WINDOWS_LISTENBRAINZ_SMTC_HOME 指定其他目录；旧版项目目录下的文件会自动迁移）:
   config.toml             配置（Token、阈值、关闭统计的会话）
   data/history.db         SQLite 播放历史 + 待上报队列
   data/app.log            运行日志
@@ -49,6 +52,15 @@ fn main() {
 }
 
 fn run_cli(args: &[String]) -> Result<()> {
+    // 首次运行新版时，把旧版项目目录下的配置/数据迁移到 %APPDATA%。
+    match config::ensure_storage_migrated() {
+        Ok(migrated) => {
+            for path in migrated {
+                log::info(&format!("已迁移旧版数据文件到 {}", path.display()));
+            }
+        }
+        Err(e) => log::warn(&format!("迁移旧版数据文件失败（继续使用新目录）: {e:#}")),
+    }
     let cmd = args.first().map(|s| s.as_str()).unwrap_or("run");
     match cmd {
         "run" => cmd_run(),
@@ -271,6 +283,14 @@ fn cmd_gui() -> Result<()> {
 }
 
 fn cmd_run() -> Result<()> {
+    // 单实例互斥：与 GUI 共用，避免同一首歌被重复记录/上报。
+    // 守卫必须活到函数结束（引擎停止）为止。
+    let _instance_guard = match single_instance::acquire_engine()? {
+        single_instance::AcquireOutcome::Acquired(guard) => guard,
+        single_instance::AcquireOutcome::AlreadyRunning => {
+            bail!("已有一个实例在运行（GUI 或 run），为避免重复记录，本次启动已退出。");
+        }
+    };
     std::fs::create_dir_all(config::data_dir())?;
     if !config::config_path().exists() {
         Config::default().save()?;

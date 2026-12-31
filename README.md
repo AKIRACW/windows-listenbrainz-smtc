@@ -9,7 +9,7 @@ Windows **SMTC（System Media Transport Controls）** 音乐播放统计 + **Lis
 - 无有效元数据（缺标题或艺人）的会话不统计；
 - 网络失败自动进入持久化 outbox 队列重试，重启进程不丢待上报记录；
 - GUI 的 **ListenBrainz** 页面可查看账号公开收听统计的完整数据面板（总收听/所选范围收听与日均、累计聆听时长、独立艺人/专辑/曲目，收听活跃度与专辑拼贴、热门艺人/专辑/曲目、每日时段热力图、音乐年代、艺人来源地区、曲风分布、曲风时段、常听艺人演变），统计结果按用户名+范围缓存到本地 SQLite，刷新时先展示缓存并注明数据获取时间；
-- 支持主题色自定义（12 个预设配色或 RGB 滑块自定义），实时应用到按钮、开关、导航高亮与统计图表；设置页可开关「透明效果」（Windows 11 磨砂亚克力 Acrylic 材质）；可执行文件内嵌多分辨率应用图标（资源管理器、任务栏与快捷方式均正常显示）。
+- 支持主题色自定义（12 个预设配色或 RGB 滑块自定义），实时应用到按钮、开关、导航高亮与统计图表；设置页可开关「透明效果」（Windows 11 Mica 系统背景 + 半透明面板）；应用图标为深色圆角方形底上蓝色柱状图与绿色音符的组合（标题栏、窗口、托盘与可执行文件内嵌多分辨率图标共用同一设计，资源管理器、任务栏与快捷方式均正常显示）。
 
 ## 环境要求
 
@@ -44,21 +44,21 @@ cargo test               # 单元测试（门槛规则、ListenBrainz 载荷、T
 cargo run --release --bin listenbrainz-smtc-gui
 ```
 
-GUI 内置后台引擎（与 CLI `run` 共用同一套 SMTC 监听、状态机、outbox 上报线程），打开即开始监听与统计。默认关闭主窗口时最小化到系统托盘、后台统计继续运行（托盘图标左键恢复窗口，右键菜单可“显示主窗口 / 退出”）；可在设置中改为“退出应用”，关闭窗口时自动结算当前曲目并停止监听。侧栏底部显示当前正在播放的专辑封面、曲名、艺人、播放状态与进度。界面使用系统字体（拉丁字符 Segoe UI Variable、中文微软雅黑）并适当放大字号，采用 **Windows 11 原生 Fluent / WinUI 3 风格**：窗口为无边框一体化设计，**顶部自定义标题栏（品牌 + 拖动/双击最大化 + 最小化/最大化/关闭按钮）、侧栏与主内容区共用同一份连续背景材质，没有独立标题栏色块、分割线或独立侧栏底色**，窗口四周保留 5px 边缘/四角拖拽缩放。透明效果开启时（默认）以当前桌面壁纸生成强模糊、深色着色并叠加细颗粒磨砂噪声的亚克力背景，卡片采用半透明磨砂表面 + 低对比度白色描边；透明效果关闭时整窗回到统一的不透明深蓝灰底色（#1C2028）。其余配色：卡片 #2B2F38、1px 细边框 #363C48、4px 卡片/控件圆角、无彩色氛围光；侧栏为 WinUI NavigationView 样式平面导航列表，选中项使用中性浅灰底 + 左侧主题色短指示条；页面使用大号中文标题（无英文 eyebrow），主题强调色仅用于开关、进度条、选中指示与统计图表；开关采用 WinUI ToggleSwitch（40×20 轨道 + 12px 圆形滑块，右侧带「开/关」状态文字）。布局如下：
+GUI 内置后台引擎（与 CLI `run` 共用同一套 SMTC 监听、状态机、outbox 上报线程），打开即开始监听与统计。窗口与渲染由 `native.rs` 基于原生 Win32 + Direct3D 11 / DirectComposition 实现（界面逻辑仍用 egui，经 `egui-winit` 处理输入与剪贴板），不再依赖 eframe/glow 和 OpenGL 驱动；空闲内存约 60–75 MB（旧 OpenGL 后端约 250–360 MB）。默认关闭主窗口时最小化到系统托盘、后台统计继续运行（托盘图标左键恢复窗口，右键菜单可“显示主窗口 / 退出”）；可在设置中改为“退出应用”，关闭窗口时自动结算当前曲目并停止监听。界面为 Argus 风格四段式布局：**标题栏**（约 32px，应用图标 +「听歌统计」+ 最小化/最大化/关闭，可拖动、双击最大化）→ **顶部 tab 栏**（总览 / 播放记录 / 会话 / 上报队列 / ListenBrainz / 设置，选中项底部强调色下划线，`Ctrl+1`…`Ctrl+6` 切换，右侧刷新与版本号）→ **中间内容区** → **底部常驻播放条**（约 48px，所有页面可见：方形专辑封面 + 独立环形播放进度——黄色刻度为上报门槛位置、越过门槛整环变绿、环心显示百分比——两行曲目文字、监听状态胶囊，以及可点击在浏览器打开 ListenBrainz 的链接按钮，配了用户名直达个人页）。配色为深蓝灰：底 #232833、卡片 #262c38、边框 #343b4a、强调蓝 #4cc3ff、绿 #34d399、琥珀 #fbbf24；设置里的主题强调色与透明效果（Mica）保持可用。窗口四周保留 5px 边缘/四角拖拽缩放，界面使用系统字体（拉丁字符 Segoe UI Variable、中文微软雅黑）。布局如下：
 
 | 页面 | 功能 |
 |---|---|
-| 总览 | 今日/近 7 天/近 30 天/全部汇总卡（有效播放、聆听时长、独立曲目、独立艺人）、正在播放（真实专辑封面 + 门槛进度条）、会话统计开关（显示应用图标）、近 7 天聆听趋势、ListenBrainz 上报状态、最近播放 |
-| 播放记录 | 最近 200 条播放段（时间、曲目、专辑、来源、收听/门槛、状态），可刷新；表头固定，仅列表内容滚动 |
+| 总览 | 四格今日统计（有效播放 / 聆听时长 / 已上报 / 待上报队列，带跳过数、日均等辅助信息）、近 14 天聆听时长柱状图（今天高亮，点击柱子按日过滤播放记录）、最近播放、会话统计开关、ListenBrainz 上报状态 |
+| 播放记录 | 最近 200 条播放段（时间、曲目、专辑、来源、收听/门槛、状态），带筛选框（曲目/艺人/专辑/来源，`Ctrl+F` 聚焦）与按日过滤，可刷新；表头固定，仅列表内容滚动 |
 | 会话管理 | 列出当前全部 SMTC 会话、应用图标与元数据，逐会话切换统计开关（写入 `config.toml`，立即生效） |
 | 上报队列 | 查看待上报的 `playing_now` / `single` 记录、重试次数与最后错误，支持“立即重试全部” |
 | ListenBrainz | 输入 ListenBrainz 用户名查看完整数据面板：4 项 KPI（总收听/所选范围收听与日均/累计聆听时长/独立艺人·专辑·曲目）、收听活跃度与专辑拼贴、热门艺人/专辑/曲目 Top 10、每日时段热力图（含日均行与最活跃时段）、音乐年代分布、艺人来源地区、曲风分布、曲风时段堆叠图、常听艺人演变；支持本周/本月/今年/全部切换。数据按「用户名 + 范围」缓存到本地 SQLite，刷新时先显示上次数据并标注获取时间；小账号（≤5000 条记录）直接基于原始收听记录实时统计核心指标、时段热力图与艺人演变，避免官方 stats 接口滞后/返回空，曲风/年代/地区使用 MusicBrainz 汇总数据；面板随窗口宽度自适应（宽窗口 KPI 4 列、较窄窗口自动 2×2，长数值自动缩放字号，图表与卡片不会超出可视区域） |
-| 设置 | WinUI 设置行卡片：透明效果开关（实时切换磨砂亚克力材质并保存到配置）、关闭窗口时的行为（最小化到托盘 / 退出应用）、开机自启；主题色（12 个 Windows 色块网格 + RGB 滑块自定义并实时预览保存）；`playing_now` 开关与记录门槛滑块；输入并校验保存 User Token（不回显）、设置用户名；查看配置文件/数据库/日志路径 |
+| 设置 | WinUI 设置行卡片：透明效果开关（实时切换 Mica 材质并保存到配置）、关闭窗口时的行为（最小化到托盘 / 退出应用）、开机自启；主题色（12 个 Windows 色块网格 + RGB 滑块自定义并实时预览保存）；`playing_now` 开关与记录门槛滑块；输入并校验保存 User Token（不回显）、设置用户名；查看配置文件/数据库/日志路径 |
 
 > 注意：
-> - GUI 与 CLI `run` 均会启动监听引擎，请勿同时运行多个实例，否则同一播放会被重复记录/上报。
-> - GUI 启动后会在项目目录 `data/` 下创建/使用 `history.db` 与 `app.log`；配置文件始终为项目目录下的 `config.toml`。
-> - 无控制台窗口中如果 GUI 启动失败，错误会写入 `data/gui-error.log`。
+> - GUI 与 CLI `run` 共用单实例互斥：已有实例运行时，第二个 GUI 会把已有窗口带到前台后退出，第二个 `run` 会报错退出，不会重复记录/上报。
+> - 配置与数据位于 `%APPDATA%\windows-listenbrainz-smtc\`（`config.toml` 与 `data/history.db`、`data/app.log`）；旧版项目目录下的文件会在首次运行新版时自动迁移过去（迁移前请先退出旧版实例）。设置环境变量 `WINDOWS_LISTENBRAINZ_SMTC_HOME` 可改用其他目录（便携模式）。
+> - 无控制台窗口中如果 GUI 启动失败，错误会写入数据目录下的 `data/gui-error.log`。
 
 ## 使用
 
@@ -93,7 +93,7 @@ cargo run -- stats today
 ```
 
 > 运行中的 `run` 进程会自动热加载 `config.toml`（约 1 秒内生效），因此 `enable / disable` 无需重启守护进程。
-> 当前未做单实例限制，请勿同时运行多个 `run` 进程，否则同一播放会被重复记录。
+> `run` 与 GUI 共用单实例互斥，已有实例运行时新的 `run` 会直接报错退出。
 
 ## ListenBrainz 上报规则
 
@@ -123,16 +123,14 @@ cargo run -- stats today
 - **有效元数据**：标题与艺人必须同时非空；浏览器视频/无元数据会话不统计。
 - **会话标识**：优先使用 `SourceAppUserModelId`（AUMID）；同一 AUMID 多会话时追加 `#2`、`#3` 区分。
 
-## 配置与数据文件（均在项目目录内）
+## 配置与数据文件（位于 `%APPDATA%\windows-listenbrainz-smtc\`）
 
 ```text
-windows-listenbrainz-smtc/
-├── config.toml              # 配置（已 gitignore，含 Token 请勿外传）
-├── data/
-│   ├── history.db           # SQLite：plays + outbox（WAL 模式）
-│   └── app.log              # 运行日志
-├── Cargo.toml / Cargo.lock
-└── src/
+%APPDATA%\windows-listenbrainz-smtc\
+├── config.toml              # 配置（含 Token 请勿外传；旧版项目目录下的文件首次运行自动迁移）
+└── data/
+    ├── history.db           # SQLite：plays + outbox（WAL 模式）
+    └── app.log              # 运行日志
 ```
 
 `config.toml` 字段：
@@ -146,7 +144,7 @@ windows-listenbrainz-smtc/
 | `username` | `""` | ListenBrainz 用户名，用于 GUI 的 ListenBrainz 页面查看公开统计 |
 | `close_action` | `"minimize_to_tray"` | 关闭主窗口时的行为：`minimize_to_tray`（最小化到托盘，继续后台统计）或 `quit`（直接退出应用） |
 | `accent_color` | `"#34D399"` | 界面强调色（`#RRGGBB`），可在设置页选择预设或自定义 RGB |
-| `transparency` | `true` | 是否开启透明效果（Windows 11 磨砂亚克力 Acrylic 背景 + 半透明卡片；顶部标题栏、侧栏与内容区共用背景融为一体），可在设置页实时开关 |
+| `transparency` | `true` | 是否开启透明效果（Windows 11 Mica 系统背景 + 半透明面板与卡片；标题栏、tab 栏、内容区与底栏共用背景融为一体），可在设置页实时开关 |
 
 SQLite 表：
 
@@ -162,7 +160,8 @@ SQLite 表：
 src/
 ├── main.rs               # CLI 入口（run / gui / sessions / enable / disable / set-token / test-token / stats / recent）
 ├── bin/listenbrainz-smtc-gui.rs  # GUI 可执行文件入口（无控制台窗口）
-├── gui.rs                # eframe/egui 桌面界面（总览/播放记录/会话管理/上报队列/ListenBrainz/设置）、系统托盘
+├── gui.rs                # egui 桌面界面（总览/播放记录/会话管理/上报队列/ListenBrainz/设置）、系统托盘
+├── native.rs             # 原生 Win32 窗口宿主 + Direct3D 11 / DirectComposition 渲染后端（替代 eframe/glow，显著降低内存占用）
 ├── autostart.rs          # 开机自启（HKCU\Software\Microsoft\Windows\CurrentVersion\Run）
 ├── engine.rs             # 后台引擎：STA SMTC 监听线程 + outbox 上报线程 + 共享状态
 ├── lib.rs                # 库导出（CLI 与 GUI 共用）
@@ -170,16 +169,21 @@ src/
 ├── tracker.rs            # 播放状态机：门槛 / 暂停 / 切歌 / 重播 / 跳过 / 落库 / 入队
 ├── store.rs              # SQLite 持久化：plays + outbox + lb_cache 及 GUI 查询
 ├── listenbrainz.rs       # HTTP 客户端（ureq）：上报、Token 校验、公开统计
-├── config.rs             # config.toml 读写与门槛计算
+├── config.rs             # config.toml 读写、%APPDATA% 路径与旧数据迁移、门槛计算
+├── single_instance.rs    # GUI/CLI 共用单实例互斥（命名 Mutex）
 ├── stats.rs              # 统计查询与终端报表
 ├── log.rs / util.rs      # 日志与时间/时长格式化
 ```
 
 ## 已知限制 / 后续可扩展
 
-- 暂无本地网页面板或 CSV 导出；GUI 与 CLI 尚未做单实例互斥；开机自启仅写入当前用户（无需管理员权限），启动命令为当前运行的可执行文件路径；
+- 暂无本地网页面板或 CSV 导出；开机自启仅写入当前用户（无需管理员权限），启动命令为当前运行的可执行文件路径；
 - SMTC 不提供 MusicBrainz ID，上报不含 MBID；多艺人沿用播放器给出的字符串；
 - 专辑封面取自 SMTC 缩略图，应用图标取自打包应用 Logo 或正在运行进程的 exe 图标资源；若播放器不提供缩略图或无法解析图标，界面回退为渐变封面/首字母色块；
 - ListenBrainz 小账号（≤5000 条记录）实时统计依赖 `/1/user/{user}/listens`，大账号使用官方 stats 接口；官方统计本身存在一定更新延迟，均以界面标注的获取时间为准；曲风、年代与艺人来源地区来自 ListenBrainz 的 MusicBrainz 汇总缓存，更新可能略晚于原始收听记录；专辑拼贴使用本地渐变色块占位，不加载远程封面（coverartarchive 会重定向到 archive.org，本机访问易超时）；
 - 浏览器（如 Edge/Chrome）若 SMTC 元数据缺少艺人，会被视为无元数据而不统计，可用 `sessions` 确认后 `disable` 或在 GUI 会话管理中关闭；
 - 某些播放器不更新 timeline 进度（始终为 0），不影响墙钟计时，但重播检测可能依赖 `Stopped`/元数据变化。
+
+## 许可证
+
+[MIT](LICENSE)
